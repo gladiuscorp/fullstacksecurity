@@ -7,7 +7,7 @@ update_config:
     action:
       name: Action
       description: >-
-        One of add, remove, rename, discover, settings, skip_schedule_today,
+        One of add, remove, rename, discover, settings, skip_next_arm,
         prearm_check or health_check.
       required: true
       example: add
@@ -19,7 +19,7 @@ update_config:
             - rename
             - discover
             - settings
-            - skip_schedule_today
+            - skip_next_arm
             - prearm_check
             - health_check
     type:
@@ -56,3 +56,11 @@ update_config:
       description: Entity-to-area mapping supplied by the Security panel (for discover).
       selector:
         object: {}
+    date:
+      name: Day to skip
+      description: >-
+        Which scheduled arm to turn off, as YYYY-MM-DD (for skip_next_arm).
+        Omit to skip whichever arm is next.
+      example: "2026-08-03"
+      selector:
+        text: {}

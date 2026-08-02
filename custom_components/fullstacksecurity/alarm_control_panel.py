@@ -67,7 +67,7 @@ from .const import (
     EVENT_FLOOD,
     EVENT_RUN_HEALTH_CHECK,
     EVENT_RUN_PREARM_CHECK,
-    EVENT_SKIP_SCHEDULE_TODAY,
+    EVENT_SKIP_SCHEDULED_ARM,
     EVENT_TRIGGERED,
     NOTIFY_ACTION_DISARM,
     NOTIFY_ACTION_SILENCE,
@@ -96,6 +96,11 @@ RESTORABLE_STATES = {
 }
 
 MAX_HISTORY = 25
+
+# How far ahead "the next scheduled arm" is searched, and how many upcoming
+# days may be turned off at once.
+SCHEDULE_LOOKAHEAD_DAYS = 7
+MAX_SKIP_DATES = 14
 
 # Many zigbee sirens auto-stop after their own internal duration no matter
 # what we ask for, so while the alarm is triggered we re-send turn_on on this
@@ -220,7 +225,7 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         self._schedules_enabled = bool(opt(options, CONF_SCHEDULES_ENABLED))
         schedules = opt(options, CONF_SCHEDULES)
         self._schedules: dict = schedules if isinstance(schedules, dict) else {}
-        self._schedule_skip_date: str | None = None
+        self._schedule_skip_dates: list[str] = []
         self._health_check_enabled = bool(opt(options, CONF_HEALTH_CHECK_ENABLED))
         self._health_check_days: list[str] = list(opt(options, CONF_HEALTH_CHECK_DAYS))
         self._health_check_times: list[str] = [
@@ -264,9 +269,16 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             hist = last.attributes.get("history")
             if isinstance(hist, list):
                 self._history = hist[-MAX_HISTORY:]
-            skipped_date = last.attributes.get("schedule_skip_date")
-            if isinstance(skipped_date, str):
-                self._schedule_skip_date = skipped_date
+            skipped = last.attributes.get("schedule_skip_dates")
+            if isinstance(skipped, list):
+                self._schedule_skip_dates = sorted(
+                    d for d in skipped if isinstance(d, str)
+                )
+            else:
+                # v2.15.0 stored a single "skip today" date.
+                legacy = last.attributes.get("schedule_skip_date")
+                if isinstance(legacy, str):
+                    self._schedule_skip_dates = [legacy]
             if last.state in [s.value for s in RESTORABLE_STATES]:
                 self._attr_alarm_state = AlarmControlPanelState(last.state)
                 _LOGGER.info("Restored alarm state: %s", last.state)
@@ -306,7 +318,7 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         # changing the recurring weekly schedule.
         self.async_on_remove(
             self.hass.bus.async_listen(
-                EVENT_SKIP_SCHEDULE_TODAY, self._skip_schedule_today_event
+                EVENT_SKIP_SCHEDULED_ARM, self._skip_scheduled_arm_event
             )
         )
 
@@ -555,7 +567,7 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             "button_hold": self._button_actions["hold"],
             "schedules_enabled": self._schedules_enabled,
             "schedules": self._schedules,
-            "schedule_skip_date": self._schedule_skip_date,
+            "schedule_skip_dates": self._schedule_skip_dates,
             "prearm_check_enabled": self._prearm_check_enabled,
             "prearm_check_hours": self._prearm_check_hours,
             "prearm_notify_services": self._prearm_notify_picked,
@@ -711,8 +723,11 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
     def _schedule_tick(self, local, hhmm: str) -> None:
         """Check the weekly schedule once a minute (local time)."""
         today_date = local.date().isoformat()
-        if self._schedule_skip_date and self._schedule_skip_date != today_date:
-            self._schedule_skip_date = None
+        # Skipped days only ever fall off the back of the list; a skip set for
+        # a future date has to survive until that date arrives.
+        upcoming_skips = [d for d in self._schedule_skip_dates if d >= today_date]
+        if upcoming_skips != self._schedule_skip_dates:
+            self._schedule_skip_dates = upcoming_skips
             self.async_write_ha_state()
 
         if not self._schedules_enabled or not self._schedules:
@@ -730,7 +745,7 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         # Arm at today's arm time.
         if t and t.get("arm") == hhmm:
             if (
-                self._schedule_skip_date != today_date
+                today_date not in self._schedule_skip_dates
                 and self._attr_alarm_state == AlarmControlPanelState.DISARMED
             ):
                 self._log("clock", "Auto-armed by schedule")
@@ -753,13 +768,63 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             self._log("clock", "Auto-disarmed by schedule")
             self.hass.async_create_task(self.async_alarm_disarm(auto=True))
 
+    def _next_scheduled_arm(self, local: datetime) -> datetime | None:
+        """The next enabled arm still ahead of `local` that is not skipped.
+
+        Looks a full week ahead so a schedule with a single enabled day still
+        resolves, and ignores days already skipped so pressing the button
+        repeatedly walks forward instead of overwriting the previous skip.
+        """
+        if not self._schedules_enabled or not self._schedules:
+            return None
+        for offset in range(SCHEDULE_LOOKAHEAD_DAYS + 1):
+            day_date = local.date() + timedelta(days=offset)
+            arm_at = self._scheduled_arm_at(day_date)
+            if arm_at is None or arm_at <= local:
+                continue
+            if day_date.isoformat() in self._schedule_skip_dates:
+                continue
+            return arm_at
+        return None
+
     @callback
-    def _skip_schedule_today_event(self, _event) -> None:
-        """Skip the next scheduled arm for the current local calendar day."""
-        self._schedule_skip_date = (
-            dt_util.as_local(dt_util.utcnow()).date().isoformat()
-        )
-        self._log("clock", "Scheduled arm skipped for today")
+    def _skip_scheduled_arm_event(self, event) -> None:
+        """Turn off alerts for one upcoming scheduled arm.
+
+        The dashboard sends the date it is showing so what gets skipped is
+        what the user was looking at; anything else (an automation, a stale
+        page) falls back to whatever arm is genuinely next.
+        """
+        local = dt_util.as_local(dt_util.utcnow())
+        requested = (event.data or {}).get("date") if event else None
+        target: str | None = None
+
+        if isinstance(requested, str):
+            try:
+                day = datetime.strptime(requested, "%Y-%m-%d").date()
+            except ValueError:
+                _LOGGER.warning("Ignoring malformed skip date %s", requested)
+            else:
+                # Only a real, still-upcoming arm day can be skipped.
+                if day >= local.date() and self._scheduled_arm_at(day) is not None:
+                    target = day.isoformat()
+                else:
+                    _LOGGER.debug("Skip date %s is not an upcoming arm day", day)
+
+        if target is None:
+            arm_at = self._next_scheduled_arm(local)
+            if arm_at is None:
+                _LOGGER.warning("Nothing to skip: no scheduled arm coming up")
+                return
+            target = arm_at.date().isoformat()
+
+        if target in self._schedule_skip_dates:
+            return
+        self._schedule_skip_dates = sorted(self._schedule_skip_dates + [target])[
+            :MAX_SKIP_DATES
+        ]
+        when = "today" if target == local.date().isoformat() else target
+        self._log("clock", f"Alerts turned off for {when}")
         self.async_write_ha_state()
 
     # --------------------------------------------------------- pre-arm check
@@ -804,10 +869,10 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
                 continue
             if (arm_at - lead).strftime("%Y-%m-%d %H:%M") != local.strftime("%Y-%m-%d %H:%M"):
                 continue
-            # "Turn off alerts for today" also cancels its pre-arm warning.
-            if self._schedule_skip_date == day_date.isoformat():
+            # A day with alerts turned off gets no pre-arm warning either.
+            if day_date.isoformat() in self._schedule_skip_dates:
                 _LOGGER.debug("Pre-arm check skipped: %s is turned off", day_date)
-                return
+                continue
             self.hass.async_create_task(self._async_run_prearm_check(arm_at))
             return
 

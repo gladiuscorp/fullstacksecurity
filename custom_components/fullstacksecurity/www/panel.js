@@ -1,4 +1,4 @@
-/* FullStack Security - sidebar panel/card (v2.15.0) */
+/* FullStack Security - sidebar panel/card (v2.16.0) */
 (() => {
   const LISTS = {
     doors: { title: "Door / Window sensors", icon: "mdi:door" },
@@ -38,7 +38,7 @@
     "siren_tone", "siren_tones", ...SETTINGS_FIELDS, "siren_volume",
     "armed_light_color", "disarmed_light_color", "disarmed_lights_on",
     "arming_flash", "flood_siren", "notify_services",
-    "notify_arm_disarm", "critical_alerts", "schedules_enabled", "schedules", "schedule_skip_date",
+    "notify_arm_disarm", "critical_alerts", "schedules_enabled", "schedules", "schedule_skip_dates",
     "health_check_enabled", "health_check_times", "health_battery_threshold",
     "prearm_check_enabled", "prearm_check_hours", "prearm_notify_services",
     "prearm_notify_all_clear",
@@ -142,20 +142,46 @@
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   }
 
-  // The arm time still ahead of us today, or null. Drives the "turn off alerts
-  // for today" button in both the sidebar panel and the dashboard card.
-  function upcomingArmToday(alarm, now = new Date()) {
+  const WEEKDAY_KEYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+  const WEEKDAY_NAMES = {
+    sun: "Sunday", mon: "Monday", tue: "Tuesday", wed: "Wednesday",
+    thu: "Thursday", fri: "Friday", sat: "Saturday",
+  };
+  // Matches SCHEDULE_LOOKAHEAD_DAYS in alarm_control_panel.py.
+  const SCHEDULE_LOOKAHEAD_DAYS = 7;
+
+  // The next scheduled arm still ahead of us that has not been turned off, or
+  // null. Drives the "turn off alerts" button in both the panel and the card.
+  function nextScheduledArm(alarm, now = new Date()) {
     if (!alarm || alarm.state !== "disarmed") return null;
     const attrs = alarm.attributes || {};
     if (attrs.schedules_enabled !== true) return null;
-    if (attrs.schedule_skip_date === localDateKey(now)) return null;
-    const today = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"][now.getDay()];
-    const row = (attrs.schedules || {})[today];
-    if (!row || row.enabled !== true || typeof row.arm !== "string") return null;
-    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row.arm)) return null;
-    const pad = (value) => String(value).padStart(2, "0");
-    const nowTime = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
-    return row.arm > nowTime ? row.arm : null;
+    const schedules = attrs.schedules || {};
+    const skipped = attrs.schedule_skip_dates || [];
+    for (let offset = 0; offset <= SCHEDULE_LOOKAHEAD_DAYS; offset++) {
+      const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+      const key = WEEKDAY_KEYS[day.getDay()];
+      const row = schedules[key];
+      if (!row || row.enabled !== true || typeof row.arm !== "string") continue;
+      if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row.arm)) continue;
+      const [hh, mm] = row.arm.split(":").map(Number);
+      const armAt = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hh, mm);
+      if (armAt <= now) continue;
+      const dateKey = localDateKey(day);
+      if (skipped.includes(dateKey)) continue;
+      return { dateKey, time: row.arm, offset, dayKey: key };
+    }
+    return null;
+  }
+
+  // "TODAY" / "TOMORROW" / the weekday name, so the button says which arm it
+  // turns off. An overnight arm (e.g. 01:00 tonight) lands on tomorrow's date,
+  // which is why the sub-line always spells the day out too.
+  function armDayLabels(arm) {
+    if (arm.offset === 0) return { button: "TODAY", sub: `today at ${arm.time}` };
+    if (arm.offset === 1) return { button: "TOMORROW", sub: `tomorrow at ${arm.time}` };
+    const name = WEEKDAY_NAMES[arm.dayKey];
+    return { button: name.toUpperCase(), sub: `${name} at ${arm.time}` };
   }
 
   function escapeHtml(value) {
@@ -1369,27 +1395,33 @@
 
     _renderScheduleSkip(alarm) {
       const button = this.$("#schedule-skip-btn");
-      const armAt = upcomingArmToday(alarm);
-      button.hidden = !armAt;
-      if (!armAt) {
+      const arm = nextScheduledArm(alarm);
+      button.hidden = !arm;
+      if (!arm) {
         button.disabled = false;
+        this._pendingSkip = null;
         return;
       }
-      button.innerHTML =
-        `TURN OFF ALERTS FOR TODAY<span class="sub">scheduled to arm at ${escapeHtml(armAt)}</span>`;
+      const labels = armDayLabels(arm);
+      this._pendingSkip = arm.dateKey;
+      button.innerHTML = `TURN OFF ALERTS FOR ${labels.button}` +
+        `<span class="sub">scheduled to arm ${escapeHtml(labels.sub)}</span>`;
     }
 
     _skipScheduleToday() {
       const button = this.$("#schedule-skip-btn");
+      const date = this._pendingSkip;
       button.disabled = true;
       this._hass.callService("fullstacksecurity", "update_config", {
-        action: "skip_schedule_today",
+        action: "skip_next_arm",
+        ...(date ? { date } : {}),
       }).then(() => {
+        button.disabled = false;
         this._renderScheduleSkip(this._alarm());
-        this._toast("Alerts turned off for today — the schedule resumes tomorrow");
+        this._toast("Alerts turned off — the schedule picks up from the next one");
       }).catch((err) => {
         button.disabled = false;
-        this._toast(`Could not turn off today's alerts: ${err.message || err}`, false);
+        this._toast(`Could not turn off those alerts: ${err.message || err}`, false);
       });
     }
 
@@ -2111,7 +2143,8 @@
       }
       const zones = [...new Set(rows.map((row) => row.zone))]
         .sort((a, b) => (a === "Unassigned") - (b === "Unassigned") || a.localeCompare(b));
-      const armAt = upcomingArmToday(alarm);
+      const nextArm = nextScheduledArm(alarm);
+      const armLabels = nextArm ? armDayLabels(nextArm) : null;
       this.shadowRoot.innerHTML = `
         <style>
           ha-card { overflow: hidden; }
@@ -2158,10 +2191,10 @@
               </div>
               <span class="state">${String(alarm.state).replace(/_/g, " ")}</span>
             </div>
-            ${armAt ? `
+            ${armLabels ? `
               <button class="skip" id="skip-btn">
-                TURN OFF ALERTS FOR TODAY
-                <span class="sub">scheduled to arm at ${escapeHtml(armAt)}</span>
+                TURN OFF ALERTS FOR ${escapeHtml(armLabels.button)}
+                <span class="sub">scheduled to arm ${escapeHtml(armLabels.sub)}</span>
               </button>` : ""}
             ${rows.length ? zones.map((zone) => `
               <div class="zone">${escapeHtml(zone)}</div>
@@ -2176,13 +2209,14 @@
 
       // innerHTML is rebuilt on every hass update, so re-bind after each render.
       const skip = this.shadowRoot.getElementById("skip-btn");
-      if (skip) skip.addEventListener("click", () => this._skipToday(skip));
+      if (skip) skip.addEventListener("click", () => this._skipArm(skip, nextArm.dateKey));
     }
 
-    _skipToday(button) {
+    _skipArm(button, date) {
       button.disabled = true;
       this._hass.callService("fullstacksecurity", "update_config", {
-        action: "skip_schedule_today",
+        action: "skip_next_arm",
+        date,
       }).catch((err) => {
         button.disabled = false;
         const sub = button.querySelector(".sub");

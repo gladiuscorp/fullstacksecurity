@@ -33,10 +33,12 @@ automations to write.
   the alarm triggers
 - 📅 **Auto-arm schedule** — a routine per weekday (e.g. arm 22:30, disarm
   06:30 next morning); overnight windows are handled automatically
-- 🌙 **Turn off alerts for today** — when today has a scheduled arm still
-  ahead, a one-tap button appears on the dashboard card *and* the Security
-  panel to skip just that day. The weekly routine is untouched and resumes
-  tomorrow
+- 🌙 **Turn off alerts** — whenever a scheduled arm is coming up, a one-tap
+  button appears on the dashboard card *and* the Security panel naming the
+  day it would arm ("turn off alerts for tomorrow · scheduled to arm tomorrow
+  at 22:30"). It skips that one arm; the weekly routine is untouched. Press it
+  again to turn off the one after that as well — handy when you are away for a
+  few days
 - 🧾 **Pre-arm check** — optionally, a few hours (1–12, your choice) before
   the schedule arms the system, everything is checked over and the phones you
   pick get a heads-up listing any open door, offline or silent sensor and flat

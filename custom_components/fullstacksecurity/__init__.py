@@ -27,7 +27,7 @@ from .const import (
     ENTITY_LIST_KEYS,
     EVENT_RUN_HEALTH_CHECK,
     EVENT_RUN_PREARM_CHECK,
-    EVENT_SKIP_SCHEDULE_TODAY,
+    EVENT_SKIP_SCHEDULED_ARM,
     PANEL_JS_URL,
     PANEL_NAME,
     PANEL_URL_PATH,
@@ -227,10 +227,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 for key in SETTINGS_KEYS:
                     if key in call.data:
                         options[key] = call.data[key]
-            elif action == "skip_schedule_today":
+            elif action in ("skip_next_arm", "skip_schedule_today"):
                 # The weekly schedule stays unchanged; the alarm entity keeps
-                # today's date as a one-day override.
-                hass.bus.async_fire(EVENT_SKIP_SCHEDULE_TODAY)
+                # the skipped dates as one-day overrides. "date" is the day the
+                # dashboard was showing; without it the entity picks the next
+                # scheduled arm itself. ("skip_schedule_today" is the v2.15.0
+                # name, kept working for existing automations.)
+                skip_date = call.data.get("date")
+                hass.bus.async_fire(
+                    EVENT_SKIP_SCHEDULED_ARM,
+                    {"date": skip_date} if isinstance(skip_date, str) else {},
+                )
                 return
             elif action == "health_check":
                 # Manual "test now"; the alarm entity listens for this event.

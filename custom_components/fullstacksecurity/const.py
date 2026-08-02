@@ -1,7 +1,7 @@
 """Constants for the FullStack Security integration."""
 
 DOMAIN = "fullstacksecurity"
-VERSION = "2.15.0"
+VERSION = "2.16.0"
 
 PANEL_URL_PATH = "fullstacksecurity"
 PANEL_NAME = "fullstacksecurity-panel"
@@ -160,7 +160,7 @@ EVENT_TRIGGERED = f"{DOMAIN}_triggered"
 EVENT_FLOOD = f"{DOMAIN}_flood"
 EVENT_RUN_HEALTH_CHECK = f"{DOMAIN}_run_health_check"
 EVENT_RUN_PREARM_CHECK = f"{DOMAIN}_run_prearm_check"
-EVENT_SKIP_SCHEDULE_TODAY = f"{DOMAIN}_skip_schedule_today"
+EVENT_SKIP_SCHEDULED_ARM = f"{DOMAIN}_skip_scheduled_arm"
 
 # Companion-app notification action ids and tags
 NOTIFY_ACTION_DISARM = "FULLSTACKSECURITY_DISARM"
