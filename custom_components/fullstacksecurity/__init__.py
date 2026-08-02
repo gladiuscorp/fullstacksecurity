@@ -26,6 +26,8 @@ from .const import (
     CONF_SIREN_TONES,
     ENTITY_LIST_KEYS,
     EVENT_RUN_HEALTH_CHECK,
+    EVENT_RUN_PREARM_CHECK,
+    EVENT_SKIP_SCHEDULE_TODAY,
     PANEL_JS_URL,
     PANEL_NAME,
     PANEL_URL_PATH,
@@ -225,9 +227,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 for key in SETTINGS_KEYS:
                     if key in call.data:
                         options[key] = call.data[key]
+            elif action == "skip_schedule_today":
+                # The weekly schedule stays unchanged; the alarm entity keeps
+                # today's date as a one-day override.
+                hass.bus.async_fire(EVENT_SKIP_SCHEDULE_TODAY)
+                return
             elif action == "health_check":
                 # Manual "test now"; the alarm entity listens for this event.
                 hass.bus.async_fire(EVENT_RUN_HEALTH_CHECK)
+                return
+            elif action == "prearm_check":
+                hass.bus.async_fire(EVENT_RUN_PREARM_CHECK)
                 return
             else:
                 _LOGGER.warning("update_config ignored: unknown action %s", action)

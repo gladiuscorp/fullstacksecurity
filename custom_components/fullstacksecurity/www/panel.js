@@ -1,4 +1,4 @@
-/* FullStack Security - sidebar panel/card (v2.14.0) */
+/* FullStack Security - sidebar panel/card (v2.15.0) */
 (() => {
   const LISTS = {
     doors: { title: "Door / Window sensors", icon: "mdi:door" },
@@ -38,8 +38,10 @@
     "siren_tone", "siren_tones", ...SETTINGS_FIELDS, "siren_volume",
     "armed_light_color", "disarmed_light_color", "disarmed_lights_on",
     "arming_flash", "flood_siren", "notify_services",
-    "notify_arm_disarm", "critical_alerts", "schedules_enabled", "schedules",
+    "notify_arm_disarm", "critical_alerts", "schedules_enabled", "schedules", "schedule_skip_date",
     "health_check_enabled", "health_check_times", "health_battery_threshold",
+    "prearm_check_enabled", "prearm_check_hours", "prearm_notify_services",
+    "prearm_notify_all_clear",
   ];
 
   // Shared status pill logic used by both the sidebar panel and the card.
@@ -131,6 +133,29 @@
       }));
     }
     return [];
+  }
+
+  // Local calendar date as YYYY-MM-DD. toISOString() would be UTC and so can
+  // report the wrong day either side of midnight.
+  function localDateKey(date = new Date()) {
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  }
+
+  // The arm time still ahead of us today, or null. Drives the "turn off alerts
+  // for today" button in both the sidebar panel and the dashboard card.
+  function upcomingArmToday(alarm, now = new Date()) {
+    if (!alarm || alarm.state !== "disarmed") return null;
+    const attrs = alarm.attributes || {};
+    if (attrs.schedules_enabled !== true) return null;
+    if (attrs.schedule_skip_date === localDateKey(now)) return null;
+    const today = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"][now.getDay()];
+    const row = (attrs.schedules || {})[today];
+    if (!row || row.enabled !== true || typeof row.arm !== "string") return null;
+    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row.arm)) return null;
+    const pad = (value) => String(value).padStart(2, "0");
+    const nowTime = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    return row.arm > nowTime ? row.arm : null;
   }
 
   function escapeHtml(value) {
@@ -470,6 +495,20 @@
         #main-btn:hover { filter: brightness(1.1); }
         #main-btn:active { transform: scale(.98); }
         #main-btn:disabled { opacity: .4; cursor: not-allowed; filter: none; transform: none; }
+        #schedule-skip-btn {
+          display: block; margin: 10px auto 0; width: 100%; max-width: 340px;
+          padding: 11px 16px; font: inherit; font-size: 13px; font-weight: 700;
+          letter-spacing: .7px; border: 1px solid var(--fss-border); border-radius: 10px;
+          cursor: pointer; color: var(--primary-color);
+          background: var(--secondary-background-color, rgba(127,127,127,.08));
+        }
+        #schedule-skip-btn:hover { background: color-mix(in srgb, var(--primary-color) 10%, transparent); }
+        #schedule-skip-btn:disabled { opacity: .5; cursor: wait; }
+        #schedule-skip-btn[hidden] { display: none; }
+        #schedule-skip-btn .sub {
+          display: block; margin-top: 3px; font-size: 11px; font-weight: 500;
+          letter-spacing: .2px; text-transform: none; opacity: .75;
+        }
         #ready-box { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 14px; }
         #ready-box[hidden] { display: none; }
         .ready-chip {
@@ -697,6 +736,7 @@
               <div class="bar"><div id="bar-fill"></div></div>
             </div>
             <button id="main-btn">ARM SYSTEM</button>
+            <button id="schedule-skip-btn" hidden>TURN OFF ALERTS FOR TODAY</button>
           </section>
           <section class="card">
             <h2><ha-icon icon="mdi:motion-sensor"></ha-icon> Security sensors</h2>
@@ -949,6 +989,44 @@
 
           <details class="card acc">
             <summary>
+              <ha-icon icon="mdi:clipboard-check-outline"></ha-icon>
+              <span class="acc-title">Pre-arm check</span>
+              <span class="acc-sub" id="sum-prearm"></span>
+              <ha-icon class="chev" icon="mdi:chevron-down"></ha-icon>
+            </summary>
+            <div class="acc-body">
+            <p class="hint">
+              A few hours before the schedule arms the system, everything is
+              checked over and the phones you pick below get a heads-up if a
+              door is open or a sensor is offline, flat or silent — while
+              there is still time to deal with it.
+            </p>
+            <label class="checkline" style="margin-bottom:6px;">
+              <input type="checkbox" id="f-prearm_check_enabled"> Check the system before each scheduled arm
+            </label>
+            <div class="field">
+              <label>Run this many hours before arming</label>
+              <input type="number" min="1" max="12" id="f-prearm_check_hours" value="3">
+            </div>
+            <div class="field" style="margin-top:14px;">
+              <label>Phones to warn</label>
+              <p class="hint" style="margin:4px 0 6px;">Leave all unticked to use the phones from Phone notifications.</p>
+              <div id="prearm-notify-list"></div>
+            </div>
+            <label class="checkline" style="border-top:1px solid var(--fss-border); margin-top:8px; padding-top:14px;">
+              <input type="checkbox" id="f-prearm_notify_all_clear">
+              Also send an all-clear when nothing needs attention
+            </label>
+            <p class="hint" style="margin:6px 0 0;">
+              Turning off alerts for the day on the dashboard also cancels that
+              day's pre-arm check.
+            </p>
+            <button id="prearm-test-btn" class="add-btn" style="margin-top:14px;">Run a pre-arm check now</button>
+            </div>
+          </details>
+
+          <details class="card acc">
+            <summary>
               <ha-icon icon="mdi:heart-pulse"></ha-icon>
               <span class="acc-title">Device health alerts</span>
               <span class="acc-sub" id="sum-health"></span>
@@ -1001,6 +1079,7 @@
       );
 
       this.$("#main-btn").addEventListener("click", () => this._mainAction());
+      this.$("#schedule-skip-btn").addEventListener("click", () => this._skipScheduleToday());
 
       // Dashboard: expand/collapse activity, jump to Devices from the strip.
       this.$("#history-list").addEventListener("click", (e) => {
@@ -1155,6 +1234,14 @@
         this._toast("Test health report sent to your phone(s)");
       });
 
+      this.$("#prearm-test-btn").addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._hass.callService("fullstacksecurity", "update_config", {
+          action: "prearm_check",
+        });
+        this._toast("Pre-arm check sent to the selected phone(s)");
+      });
+
       this.$("#f-siren_volume").addEventListener("input", (e) => {
         this.$("#volume-label").textContent = `${e.target.value}%`;
       });
@@ -1280,6 +1367,32 @@
       }
     }
 
+    _renderScheduleSkip(alarm) {
+      const button = this.$("#schedule-skip-btn");
+      const armAt = upcomingArmToday(alarm);
+      button.hidden = !armAt;
+      if (!armAt) {
+        button.disabled = false;
+        return;
+      }
+      button.innerHTML =
+        `TURN OFF ALERTS FOR TODAY<span class="sub">scheduled to arm at ${escapeHtml(armAt)}</span>`;
+    }
+
+    _skipScheduleToday() {
+      const button = this.$("#schedule-skip-btn");
+      button.disabled = true;
+      this._hass.callService("fullstacksecurity", "update_config", {
+        action: "skip_schedule_today",
+      }).then(() => {
+        this._renderScheduleSkip(this._alarm());
+        this._toast("Alerts turned off for today — the schedule resumes tomorrow");
+      }).catch((err) => {
+        button.disabled = false;
+        this._toast(`Could not turn off today's alerts: ${err.message || err}`, false);
+      });
+    }
+
     _saveSettings() {
       const data = { action: "settings" };
       for (const f of SETTINGS_FIELDS) {
@@ -1310,6 +1423,11 @@
       ].filter(Boolean);
       data.health_battery_threshold = Math.min(100, Math.max(1,
         parseInt(this.$("#f-health_battery_threshold").value, 10) || 20));
+      data.prearm_check_enabled = this.$("#f-prearm_check_enabled").checked;
+      data.prearm_check_hours = Math.min(12, Math.max(1,
+        parseInt(this.$("#f-prearm_check_hours").value, 10) || 3));
+      data.prearm_notify_services = this.$$("#prearm-notify-list input:checked").map((c) => c.value);
+      data.prearm_notify_all_clear = this.$("#f-prearm_notify_all_clear").checked;
 
       this._hass
         .callService("fullstacksecurity", "update_config", data)
@@ -1405,6 +1523,7 @@
         }
       }
       this.$("#main-btn").disabled = alarm.state === "disarmed" && blocked;
+      this._renderScheduleSkip(alarm);
 
       let sub = "";
       if (alarm.state === "disarmed") {
@@ -1850,6 +1969,11 @@
           cb.checked = days.includes(cb.value);
       });
 
+      const prearmHours = a.prearm_check_hours !== undefined ? a.prearm_check_hours : 3;
+      this.$("#f-prearm_check_enabled").checked = a.prearm_check_enabled === true;
+      set("#f-prearm_check_hours", prearmHours);
+      this.$("#f-prearm_notify_all_clear").checked = a.prearm_notify_all_clear === true;
+
       // One-line summaries for the collapsed section headers.
       const sum = (id, html) => { const el = this.$(id); if (el) el.innerHTML = html; };
       const exit = a.arming_delay !== undefined ? a.arming_delay : 30;
@@ -1870,27 +1994,38 @@
       sum("#sum-notify",
         `${phones} phone${phones === 1 ? "" : "s"}` +
         (a.critical_alerts !== false ? ` · <span class="oktext">critical on</span>` : " · critical off"));
+      const prearmPhones = (a.prearm_notify_services || []).length;
+      sum("#sum-prearm", a.prearm_check_enabled
+        ? `<span class="oktext">on</span> · ${prearmHours}h before arming · ` +
+          (prearmPhones
+            ? `${prearmPhones} phone${prearmPhones === 1 ? "" : "s"}`
+            : "alert phones")
+        : "off");
       sum("#sum-health", a.health_check_enabled
         ? `<span class="oktext">on</span> · ${times.filter(Boolean).join(" & ") || "09:00"} · &lt;${a.health_battery_threshold !== undefined ? a.health_battery_threshold : 20}% battery`
         : "off");
 
       this._renderSirenControls();
 
-      // Notify services.
-      const chosen = new Set(a.notify_services || []);
+      // Notify services: the alert phones, and the subset warned before arming.
       const services = Object.keys(this._hass.services.notify || {})
         .filter((s) => s !== "persistent_notification" && s !== "send_message")
         .sort((x, y) => {
           const xm = x.startsWith("mobile_app"), ym = y.startsWith("mobile_app");
           return xm === ym ? x.localeCompare(y) : (xm ? -1 : 1);
         });
-      this.$("#notify-list").innerHTML = services.length
-        ? services.map((s) => `
-            <label class="checkline">
-              <input type="checkbox" value="notify.${s}" ${chosen.has(`notify.${s}`) ? "checked" : ""}>
-              ${s.startsWith("mobile_app_") ? "📱 " + s.replace("mobile_app_", "").replace(/_/g, " ") : s}
-            </label>`).join("")
-        : `<div class="empty">No notify services found. Install the Home Assistant companion app on your phone.</div>`;
+      const renderNotifyList = (selector, selected) => {
+        const chosen = new Set(selected || []);
+        this.$(selector).innerHTML = services.length
+          ? services.map((s) => `
+              <label class="checkline">
+                <input type="checkbox" value="notify.${s}" ${chosen.has(`notify.${s}`) ? "checked" : ""}>
+                ${s.startsWith("mobile_app_") ? "📱 " + s.replace("mobile_app_", "").replace(/_/g, " ") : s}
+              </label>`).join("")
+          : `<div class="empty">No notify services found. Install the Home Assistant companion app on your phone.</div>`;
+      };
+      renderNotifyList("#notify-list", a.notify_services);
+      renderNotifyList("#prearm-notify-list", a.prearm_notify_services);
     }
   }
 
@@ -1976,6 +2111,7 @@
       }
       const zones = [...new Set(rows.map((row) => row.zone))]
         .sort((a, b) => (a === "Unassigned") - (b === "Unassigned") || a.localeCompare(b));
+      const armAt = upcomingArmToday(alarm);
       this.shadowRoot.innerHTML = `
         <style>
           ha-card { overflow: hidden; }
@@ -1999,6 +2135,18 @@
           .water { color: var(--info-color, #2196f3); background: color-mix(in srgb, var(--info-color, #2196f3) 14%, transparent); }
           .idle { color: var(--secondary-text-color); background: color-mix(in srgb, var(--secondary-text-color) 12%, transparent); }
           .missing, .empty { padding: 18px; color: var(--secondary-text-color); }
+          .skip {
+            display: block; width: 100%; margin: 0 0 14px; padding: 11px 14px;
+            font: inherit; font-size: 13px; font-weight: 700; letter-spacing: .6px;
+            color: var(--primary-color); background: var(--secondary-background-color);
+            border: 1px solid var(--divider-color); border-radius: 10px; cursor: pointer;
+          }
+          .skip:hover { background: color-mix(in srgb, var(--primary-color) 10%, transparent); }
+          .skip:disabled { opacity: .5; cursor: wait; }
+          .skip .sub {
+            display: block; margin-top: 3px; font-size: 11px; font-weight: 500;
+            letter-spacing: .2px; color: var(--secondary-text-color);
+          }
         </style>
         <ha-card>
           <div class="wrap">
@@ -2010,6 +2158,11 @@
               </div>
               <span class="state">${String(alarm.state).replace(/_/g, " ")}</span>
             </div>
+            ${armAt ? `
+              <button class="skip" id="skip-btn">
+                TURN OFF ALERTS FOR TODAY
+                <span class="sub">scheduled to arm at ${escapeHtml(armAt)}</span>
+              </button>` : ""}
             ${rows.length ? zones.map((zone) => `
               <div class="zone">${escapeHtml(zone)}</div>
               ${rows.filter((row) => row.zone === zone).map((r) => `
@@ -2020,6 +2173,21 @@
                 </div>`).join("")}`).join("") : `<div class="empty">No devices configured yet. Open Security in the sidebar and add devices.</div>`}
           </div>
         </ha-card>`;
+
+      // innerHTML is rebuilt on every hass update, so re-bind after each render.
+      const skip = this.shadowRoot.getElementById("skip-btn");
+      if (skip) skip.addEventListener("click", () => this._skipToday(skip));
+    }
+
+    _skipToday(button) {
+      button.disabled = true;
+      this._hass.callService("fullstacksecurity", "update_config", {
+        action: "skip_schedule_today",
+      }).catch((err) => {
+        button.disabled = false;
+        const sub = button.querySelector(".sub");
+        if (sub) sub.textContent = `Failed: ${err.message || err}`;
+      });
     }
   }
 

@@ -33,6 +33,15 @@ automations to write.
   the alarm triggers
 - 📅 **Auto-arm schedule** — a routine per weekday (e.g. arm 22:30, disarm
   06:30 next morning); overnight windows are handled automatically
+- 🌙 **Turn off alerts for today** — when today has a scheduled arm still
+  ahead, a one-tap button appears on the dashboard card *and* the Security
+  panel to skip just that day. The weekly routine is untouched and resumes
+  tomorrow
+- 🧾 **Pre-arm check** — optionally, a few hours (1–12, your choice) before
+  the schedule arms the system, everything is checked over and the phones you
+  pick get a heads-up listing any open door, offline or silent sensor and flat
+  battery, while there is still time to deal with it; includes a "run now"
+  button and an optional all-clear message
 - ❤️ **Health page** — battery level, signal (LQI) and online/offline status
   for every sensor, button, siren and bulb, problems sorted first
 - 🔔 **Automatic health alerts** — a self-check runs at times you set (1–2×
@@ -98,7 +107,10 @@ Copy `custom_components/fullstacksecurity` into your Home Assistant
    armed indicator color, button actions and tick the phones that should get
    notifications → **Save settings**
 5. **Schedule** tab → optionally set auto-arm/disarm times per weekday
-6. Arm from the **Dashboard** tab or with your zigbee button, and keep an eye
+6. **Settings** tab → **Pre-arm check** → optionally turn on the check that
+   runs a few hours before each scheduled arm, choose how early it runs and
+   which phones it warns
+7. Arm from the **Dashboard** tab or with your zigbee button, and keep an eye
    on batteries in the **Health** tab
 
 ## Home Assistant dashboard card

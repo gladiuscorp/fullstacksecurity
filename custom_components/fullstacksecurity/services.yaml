@@ -6,7 +6,9 @@ update_config:
   fields:
     action:
       name: Action
-      description: One of add, remove, rename, discover, settings or health_check.
+      description: >-
+        One of add, remove, rename, discover, settings, skip_schedule_today,
+        prearm_check or health_check.
       required: true
       example: add
       selector:
@@ -17,6 +19,8 @@ update_config:
             - rename
             - discover
             - settings
+            - skip_schedule_today
+            - prearm_check
             - health_check
     type:
       name: List

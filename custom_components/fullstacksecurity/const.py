@@ -1,7 +1,7 @@
 """Constants for the FullStack Security integration."""
 
 DOMAIN = "fullstacksecurity"
-VERSION = "2.14.0"
+VERSION = "2.15.0"
 
 PANEL_URL_PATH = "fullstacksecurity"
 PANEL_NAME = "fullstacksecurity-panel"
@@ -65,6 +65,12 @@ CONF_HEALTH_CHECK_ENABLED = "health_check_enabled"
 CONF_HEALTH_CHECK_DAYS = "health_check_days"
 CONF_HEALTH_CHECK_TIMES = "health_check_times"
 CONF_HEALTH_BATTERY_THRESHOLD = "health_battery_threshold"
+# Pre-arm check: a few hours before a scheduled arm, look for anything that
+# would stop the system arming cleanly and warn the chosen phones in time.
+CONF_PREARM_CHECK_ENABLED = "prearm_check_enabled"
+CONF_PREARM_CHECK_HOURS = "prearm_check_hours"
+CONF_PREARM_NOTIFY_SERVICES = "prearm_notify_services"
+CONF_PREARM_NOTIFY_ALL_CLEAR = "prearm_notify_all_clear"
 
 SETTINGS_KEYS = (
     CONF_ARMING_DELAY,
@@ -93,6 +99,10 @@ SETTINGS_KEYS = (
     CONF_HEALTH_CHECK_DAYS,
     CONF_HEALTH_CHECK_TIMES,
     CONF_HEALTH_BATTERY_THRESHOLD,
+    CONF_PREARM_CHECK_ENABLED,
+    CONF_PREARM_CHECK_HOURS,
+    CONF_PREARM_NOTIFY_SERVICES,
+    CONF_PREARM_NOTIFY_ALL_CLEAR,
 )
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -133,7 +143,15 @@ DEFAULTS = {
     CONF_HEALTH_CHECK_DAYS: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
     CONF_HEALTH_CHECK_TIMES: ["09:00", "21:00"],
     CONF_HEALTH_BATTERY_THRESHOLD: 20,
+    CONF_PREARM_CHECK_ENABLED: False,
+    CONF_PREARM_CHECK_HOURS: 3,
+    CONF_PREARM_NOTIFY_SERVICES: [],
+    CONF_PREARM_NOTIFY_ALL_CLEAR: False,
 }
+
+# How early the pre-arm check may run, in hours before the scheduled arm.
+PREARM_HOURS_MIN = 1
+PREARM_HOURS_MAX = 12
 
 BUTTON_ACTIONS = ("arm", "disarm", "toggle", "none")
 LIGHT_MODES = ("flash_long", "flash_short", "solid_red", "solid_white")
@@ -141,12 +159,15 @@ LIGHT_MODES = ("flash_long", "flash_short", "solid_red", "solid_white")
 EVENT_TRIGGERED = f"{DOMAIN}_triggered"
 EVENT_FLOOD = f"{DOMAIN}_flood"
 EVENT_RUN_HEALTH_CHECK = f"{DOMAIN}_run_health_check"
+EVENT_RUN_PREARM_CHECK = f"{DOMAIN}_run_prearm_check"
+EVENT_SKIP_SCHEDULE_TODAY = f"{DOMAIN}_skip_schedule_today"
 
 # Companion-app notification action ids and tags
 NOTIFY_ACTION_DISARM = "FULLSTACKSECURITY_DISARM"
 NOTIFY_ACTION_SILENCE = "FULLSTACKSECURITY_SILENCE"
 NOTIFY_TAG_ALARM = "fullstacksecurity_alarm"
 NOTIFY_TAG_FLOOD = "fullstacksecurity_flood"
+NOTIFY_TAG_PREARM = "fullstacksecurity_prearm"
 
 
 def opt(options: dict, key: str):
@@ -170,3 +191,17 @@ def get_notify_services(options: dict) -> list[str]:
     if isinstance(legacy, str):
         return [n.strip() for n in legacy.split(",") if n.strip()]
     return []
+
+
+def get_prearm_notify_services(options: dict) -> list[str]:
+    """Return the phones picked for the pre-arm check.
+
+    An empty selection means "whoever gets the normal alerts", so the check
+    still reaches someone when the user never opened that picker.
+    """
+    value = options.get(CONF_PREARM_NOTIFY_SERVICES)
+    if isinstance(value, list):
+        selected = [v for v in value if isinstance(v, str) and v]
+        if selected:
+            return selected
+    return get_notify_services(options)

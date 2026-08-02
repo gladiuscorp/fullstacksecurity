@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 
 from homeassistant.components.alarm_control_panel import (
     AlarmControlPanelEntity,
@@ -51,6 +51,10 @@ from .const import (
     CONF_LIGHT_MODE,
     CONF_LIGHTS,
     CONF_NOTIFY_ARM_DISARM,
+    CONF_PREARM_CHECK_ENABLED,
+    CONF_PREARM_CHECK_HOURS,
+    CONF_PREARM_NOTIFY_ALL_CLEAR,
+    CONF_PREARM_NOTIFY_SERVICES,
     CONF_SCHEDULES,
     CONF_SCHEDULES_ENABLED,
     CONF_SIREN_DURATION,
@@ -62,12 +66,18 @@ from .const import (
     DOMAIN,
     EVENT_FLOOD,
     EVENT_RUN_HEALTH_CHECK,
+    EVENT_RUN_PREARM_CHECK,
+    EVENT_SKIP_SCHEDULE_TODAY,
     EVENT_TRIGGERED,
     NOTIFY_ACTION_DISARM,
     NOTIFY_ACTION_SILENCE,
     NOTIFY_TAG_ALARM,
+    NOTIFY_TAG_PREARM,
+    PREARM_HOURS_MAX,
+    PREARM_HOURS_MIN,
     WEEKDAYS,
     get_notify_services,
+    get_prearm_notify_services,
     opt,
 )
 from .helpers import (
@@ -210,12 +220,28 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         self._schedules_enabled = bool(opt(options, CONF_SCHEDULES_ENABLED))
         schedules = opt(options, CONF_SCHEDULES)
         self._schedules: dict = schedules if isinstance(schedules, dict) else {}
+        self._schedule_skip_date: str | None = None
         self._health_check_enabled = bool(opt(options, CONF_HEALTH_CHECK_ENABLED))
         self._health_check_days: list[str] = list(opt(options, CONF_HEALTH_CHECK_DAYS))
         self._health_check_times: list[str] = [
             t for t in (opt(options, CONF_HEALTH_CHECK_TIMES) or []) if isinstance(t, str) and t
         ]
         self._health_battery_threshold = int(opt(options, CONF_HEALTH_BATTERY_THRESHOLD))
+        self._prearm_check_enabled = bool(opt(options, CONF_PREARM_CHECK_ENABLED))
+        self._prearm_check_hours = max(
+            PREARM_HOURS_MIN,
+            min(PREARM_HOURS_MAX, int(opt(options, CONF_PREARM_CHECK_HOURS) or 0) or 3),
+        )
+        # Raw picks drive the settings checkboxes; the effective list falls back
+        # to the normal alert phones when nothing was picked.
+        raw_prearm_notify = options.get(CONF_PREARM_NOTIFY_SERVICES)
+        self._prearm_notify_picked: list[str] = (
+            [s for s in raw_prearm_notify if isinstance(s, str) and s]
+            if isinstance(raw_prearm_notify, list)
+            else []
+        )
+        self._prearm_notify_services = get_prearm_notify_services(options)
+        self._prearm_notify_all_clear = bool(opt(options, CONF_PREARM_NOTIFY_ALL_CLEAR))
 
         self._delay_ends_at = None
         self._delay_total = 0
@@ -238,6 +264,9 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             hist = last.attributes.get("history")
             if isinstance(hist, list):
                 self._history = hist[-MAX_HISTORY:]
+            skipped_date = last.attributes.get("schedule_skip_date")
+            if isinstance(skipped_date, str):
+                self._schedule_skip_date = skipped_date
             if last.state in [s.value for s in RESTORABLE_STATES]:
                 self._attr_alarm_state = AlarmControlPanelState(last.state)
                 _LOGGER.info("Restored alarm state: %s", last.state)
@@ -267,6 +296,18 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         # Manual "run health check now" trigger from the panel.
         self.async_on_remove(
             self.hass.bus.async_listen(EVENT_RUN_HEALTH_CHECK, self._health_check_event)
+        )
+
+        self.async_on_remove(
+            self.hass.bus.async_listen(EVENT_RUN_PREARM_CHECK, self._prearm_check_event)
+        )
+
+        # The dashboard uses this to skip only today's scheduled arm without
+        # changing the recurring weekly schedule.
+        self.async_on_remove(
+            self.hass.bus.async_listen(
+                EVENT_SKIP_SCHEDULE_TODAY, self._skip_schedule_today_event
+            )
         )
 
         # Buttons tapped on companion-app notifications (Disarm / Silence).
@@ -514,6 +555,11 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             "button_hold": self._button_actions["hold"],
             "schedules_enabled": self._schedules_enabled,
             "schedules": self._schedules,
+            "schedule_skip_date": self._schedule_skip_date,
+            "prearm_check_enabled": self._prearm_check_enabled,
+            "prearm_check_hours": self._prearm_check_hours,
+            "prearm_notify_services": self._prearm_notify_picked,
+            "prearm_notify_all_clear": self._prearm_notify_all_clear,
             "health_check_enabled": self._health_check_enabled,
             "health_check_days": self._health_check_days,
             "health_check_times": self._health_check_times,
@@ -657,12 +703,18 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         hhmm = local.strftime("%H:%M")
         today_str = WEEKDAYS[local.weekday()]
         self._schedule_tick(local, hhmm)
+        self._prearm_tick(local)
         if self._health_check_enabled and today_str in self._health_check_days and hhmm in self._health_check_times:
             self.hass.async_create_task(self._async_run_health_check())
 
     @callback
     def _schedule_tick(self, local, hhmm: str) -> None:
         """Check the weekly schedule once a minute (local time)."""
+        today_date = local.date().isoformat()
+        if self._schedule_skip_date and self._schedule_skip_date != today_date:
+            self._schedule_skip_date = None
+            self.async_write_ha_state()
+
         if not self._schedules_enabled or not self._schedules:
             return
         today = WEEKDAYS[local.weekday()]
@@ -677,7 +729,10 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
 
         # Arm at today's arm time.
         if t and t.get("arm") == hhmm:
-            if self._attr_alarm_state == AlarmControlPanelState.DISARMED:
+            if (
+                self._schedule_skip_date != today_date
+                and self._attr_alarm_state == AlarmControlPanelState.DISARMED
+            ):
                 self._log("clock", "Auto-armed by schedule")
                 self.hass.async_create_task(self.async_alarm_arm_away(auto=True))
             return
@@ -697,6 +752,137 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         ):
             self._log("clock", "Auto-disarmed by schedule")
             self.hass.async_create_task(self.async_alarm_disarm(auto=True))
+
+    @callback
+    def _skip_schedule_today_event(self, _event) -> None:
+        """Skip the next scheduled arm for the current local calendar day."""
+        self._schedule_skip_date = (
+            dt_util.as_local(dt_util.utcnow()).date().isoformat()
+        )
+        self._log("clock", "Scheduled arm skipped for today")
+        self.async_write_ha_state()
+
+    # --------------------------------------------------------- pre-arm check
+
+    def _scheduled_arm_at(self, day_date) -> datetime | None:
+        """The local datetime this date's schedule arms at, if it is enabled."""
+        row = self._schedules.get(WEEKDAYS[day_date.weekday()])
+        if not isinstance(row, dict) or not row.get("enabled"):
+            return None
+        raw = row.get("arm")
+        if not isinstance(raw, str):
+            return None
+        try:
+            hour, minute = (int(part) for part in raw.split(":", 1))
+            return datetime.combine(
+                day_date, time(hour, minute), tzinfo=dt_util.DEFAULT_TIME_ZONE
+            )
+        except (ValueError, TypeError):
+            return None
+
+    @callback
+    def _prearm_tick(self, local) -> None:
+        """Fire the pre-arm check the configured number of hours before arming.
+
+        Today and tomorrow are both considered so that a lead time reaching
+        back over midnight (e.g. arm 01:00 checked 3h earlier) still fires.
+        """
+        if not self._prearm_check_enabled or not self._schedules_enabled:
+            return
+        if not self._schedules:
+            return
+        # Already armed (or sounding) means the scheduled arm is a no-op, so
+        # there is nothing to get ready for.
+        if self._attr_alarm_state != AlarmControlPanelState.DISARMED:
+            return
+
+        lead = timedelta(hours=self._prearm_check_hours)
+        for offset in (0, 1):
+            day_date = local.date() + timedelta(days=offset)
+            arm_at = self._scheduled_arm_at(day_date)
+            if arm_at is None:
+                continue
+            if (arm_at - lead).strftime("%Y-%m-%d %H:%M") != local.strftime("%Y-%m-%d %H:%M"):
+                continue
+            # "Turn off alerts for today" also cancels its pre-arm warning.
+            if self._schedule_skip_date == day_date.isoformat():
+                _LOGGER.debug("Pre-arm check skipped: %s is turned off", day_date)
+                return
+            self.hass.async_create_task(self._async_run_prearm_check(arm_at))
+            return
+
+    @callback
+    def _prearm_check_event(self, _event) -> None:
+        self.hass.async_create_task(self._async_run_prearm_check(None, force=True))
+
+    async def _async_run_prearm_check(
+        self, arm_at: datetime | None, force: bool = False
+    ) -> None:
+        """Warn the chosen phones about anything that would spoil the arm.
+
+        Open doors and offline/silent sensors are what actually block arming,
+        so they lead; low batteries are included as they are the usual cause of
+        a sensor going quiet later that night.
+        """
+        open_sensors, dead_sensors, nodata_sensors = self._blocking_sensors()
+        low: list[tuple[str, float]] = []
+        for entity_id in self._all_configured_entities():
+            battery = self._battery_for(entity_id)
+            if battery is not None and battery < self._health_battery_threshold:
+                low.append((entity_id, battery))
+
+        when = f" before arming at {arm_at.strftime('%H:%M')}" if arm_at else ""
+
+        def names(items: list[str]) -> str:
+            return ", ".join(friendly_name(self.hass, e) for e in items)
+
+        if not (open_sensors or dead_sensors or nodata_sensors or low):
+            _LOGGER.debug("Pre-arm check passed%s", when)
+            self._log("clock", f"Pre-arm check passed{when}")
+            self.async_write_ha_state()
+            if force or self._prearm_notify_all_clear:
+                await async_notify_all(
+                    self.hass,
+                    self._prearm_notify_services,
+                    "✅ Pre-arm check",
+                    f"Everything looks ready{when or ' to arm'}.",
+                    tag=NOTIFY_TAG_PREARM,
+                )
+            return
+
+        parts: list[str] = []
+        if open_sensors:
+            parts.append(f"Open: {names(open_sensors)}")
+        if dead_sensors:
+            parts.append(f"Offline: {names(dead_sensors)}")
+        if nodata_sensors:
+            parts.append(f"No recent report: {names(nodata_sensors)}")
+        if low:
+            parts.append(
+                "Low battery: "
+                + ", ".join(
+                    f"{friendly_name(self.hass, e)} ({b:.0f}%)" for e, b in low
+                )
+            )
+        message = " | ".join(parts)
+
+        # Open or offline sensors actually refuse the arm; the rest is advisory.
+        headline = (
+            "⚠️ Arming will fail"
+            if open_sensors or dead_sensors
+            else "⚠️ Pre-arm check"
+        )
+        body = message if not when else f"{message} — fix{when}."
+        _LOGGER.warning("Pre-arm check%s found problems: %s", when, message)
+        self._log("alert", f"Pre-arm check{when}: {message}")
+        self.async_write_ha_state()
+        await async_notify_all(
+            self.hass,
+            self._prearm_notify_services,
+            headline,
+            body,
+            tag=NOTIFY_TAG_PREARM,
+        )
 
     # ----------------------------------------------------------- health check
 
