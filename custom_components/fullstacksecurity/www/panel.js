@@ -1,4 +1,4 @@
-/* FullStack Security - sidebar panel/card (v2.16.0) */
+/* FullStack Security - sidebar panel/card (v2.17.0) */
 (() => {
   const LISTS = {
     doors: { title: "Door / Window sensors", icon: "mdi:door" },
@@ -1022,17 +1022,18 @@
             </summary>
             <div class="acc-body">
             <p class="hint">
-              A few hours before the schedule arms the system, everything is
-              checked over and the phones you pick below get a heads-up if a
-              door is open or a sensor is offline, flat or silent — while
-              there is still time to deal with it.
+              Two hours before the schedule arms the system (adjustable
+              below), everything is checked over and the phones you pick get a
+              heads-up if a door is open or a sensor is offline, flat or
+              silent — while there is still time to deal with it. Needs an
+              auto-arm schedule: the check is timed off the arm time.
             </p>
             <label class="checkline" style="margin-bottom:6px;">
               <input type="checkbox" id="f-prearm_check_enabled"> Check the system before each scheduled arm
             </label>
             <div class="field">
               <label>Run this many hours before arming</label>
-              <input type="number" min="1" max="12" id="f-prearm_check_hours" value="3">
+              <input type="number" min="1" max="12" id="f-prearm_check_hours" value="2">
             </div>
             <div class="field" style="margin-top:14px;">
               <label>Phones to warn</label>
@@ -1457,7 +1458,7 @@
         parseInt(this.$("#f-health_battery_threshold").value, 10) || 20));
       data.prearm_check_enabled = this.$("#f-prearm_check_enabled").checked;
       data.prearm_check_hours = Math.min(12, Math.max(1,
-        parseInt(this.$("#f-prearm_check_hours").value, 10) || 3));
+        parseInt(this.$("#f-prearm_check_hours").value, 10) || 2));
       data.prearm_notify_services = this.$$("#prearm-notify-list input:checked").map((c) => c.value);
       data.prearm_notify_all_clear = this.$("#f-prearm_notify_all_clear").checked;
 
@@ -2001,7 +2002,7 @@
           cb.checked = days.includes(cb.value);
       });
 
-      const prearmHours = a.prearm_check_hours !== undefined ? a.prearm_check_hours : 3;
+      const prearmHours = a.prearm_check_hours !== undefined ? a.prearm_check_hours : 2;
       this.$("#f-prearm_check_enabled").checked = a.prearm_check_enabled === true;
       set("#f-prearm_check_hours", prearmHours);
       this.$("#f-prearm_notify_all_clear").checked = a.prearm_notify_all_clear === true;

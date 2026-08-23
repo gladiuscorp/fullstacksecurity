@@ -1,7 +1,7 @@
 """Constants for the FullStack Security integration."""
 
 DOMAIN = "fullstacksecurity"
-VERSION = "2.16.0"
+VERSION = "2.17.0"
 
 PANEL_URL_PATH = "fullstacksecurity"
 PANEL_NAME = "fullstacksecurity-panel"
@@ -143,8 +143,8 @@ DEFAULTS = {
     CONF_HEALTH_CHECK_DAYS: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
     CONF_HEALTH_CHECK_TIMES: ["09:00", "21:00"],
     CONF_HEALTH_BATTERY_THRESHOLD: 20,
-    CONF_PREARM_CHECK_ENABLED: False,
-    CONF_PREARM_CHECK_HOURS: 3,
+    CONF_PREARM_CHECK_ENABLED: True,
+    CONF_PREARM_CHECK_HOURS: 2,
     CONF_PREARM_NOTIFY_SERVICES: [],
     CONF_PREARM_NOTIFY_ALL_CLEAR: False,
 }
