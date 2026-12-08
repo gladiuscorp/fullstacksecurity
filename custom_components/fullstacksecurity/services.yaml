@@ -8,7 +8,8 @@ update_config:
       name: Action
       description: >-
         One of add, remove, rename, discover, settings, skip_next_arm,
-        prearm_check or health_check.
+        unskip_scheduled_arm, prearm_check, health_check, test_siren, or
+        test_lights.
       required: true
       example: add
       selector:
@@ -20,8 +21,11 @@ update_config:
             - discover
             - settings
             - skip_next_arm
+            - unskip_scheduled_arm
             - prearm_check
             - health_check
+            - test_siren
+            - test_lights
     type:
       name: List
       description: Which entity list to modify (for add/remove).
@@ -35,6 +39,7 @@ update_config:
             - sirens
             - lights
             - buttons
+            - mqtt_buttons
     entity_id:
       name: Entity
       description: The entity to add or remove (for add/remove).

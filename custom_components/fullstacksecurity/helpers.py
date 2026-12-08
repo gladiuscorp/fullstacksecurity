@@ -10,8 +10,16 @@ from homeassistant.core import HomeAssistant
 _LOGGER = logging.getLogger(__name__)
 
 
-def friendly_name(hass: HomeAssistant, entity_id: str) -> str:
-    """Return the friendly name of an entity, falling back to its id."""
+def friendly_name(
+    hass: HomeAssistant,
+    entity_id: str,
+    device_names: dict[str, str] | None = None,
+) -> str:
+    """Return the Security display name, HA friendly name, or entity id."""
+    if device_names:
+        custom = device_names.get(entity_id)
+        if custom:
+            return custom
     state = hass.states.get(entity_id)
     if state and state.name:
         return state.name

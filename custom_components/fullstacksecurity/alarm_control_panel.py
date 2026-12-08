@@ -63,12 +63,16 @@ from .const import (
     CONF_SIREN_VOLUME,
     CONF_SIRENS,
     CONF_VIBRATION,
+    DEFAULTS,
     DOMAIN,
     EVENT_FLOOD,
     EVENT_RUN_HEALTH_CHECK,
     EVENT_RUN_PREARM_CHECK,
     EVENT_SKIP_SCHEDULED_ARM,
+    EVENT_TEST_LIGHTS,
+    EVENT_TEST_SIREN,
     EVENT_TRIGGERED,
+    EVENT_UNSKIP_SCHEDULED_ARM,
     NOTIFY_ACTION_DISARM,
     NOTIFY_ACTION_SILENCE,
     NOTIFY_TAG_ALARM,
@@ -235,7 +239,11 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         self._prearm_check_enabled = bool(opt(options, CONF_PREARM_CHECK_ENABLED))
         self._prearm_check_hours = max(
             PREARM_HOURS_MIN,
-            min(PREARM_HOURS_MAX, int(opt(options, CONF_PREARM_CHECK_HOURS) or 0) or 3),
+            min(
+                PREARM_HOURS_MAX,
+                int(opt(options, CONF_PREARM_CHECK_HOURS) or 0)
+                or DEFAULTS[CONF_PREARM_CHECK_HOURS],
+            ),
         )
         # Raw picks drive the settings checkboxes; the effective list falls back
         # to the normal alert phones when nothing was picked.
@@ -254,10 +262,13 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         self._timer_cancel = None
         self._siren_loop_cancel = None
         self._flash_loop_cancel = None
+        self._light_timeout_cancel = None
         self._flash_on = False
         self._history: list[dict] = []
         # Sensors already reported offline this armed session (avoid spam).
         self._offline_notified: set[str] = set()
+        # Secondary sensors already logged during the current TRIGGERED alarm.
+        self._triggered_sensors: set[str] = set()
 
     # ------------------------------------------------------------------ setup
 
@@ -281,6 +292,9 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
                     self._schedule_skip_dates = [legacy]
             if last.state in [s.value for s in RESTORABLE_STATES]:
                 self._attr_alarm_state = AlarmControlPanelState(last.state)
+                last_by = last.attributes.get("last_triggered_by")
+                if isinstance(last_by, str) and last_by:
+                    self._last_triggered_by = last_by
                 _LOGGER.info("Restored alarm state: %s", last.state)
                 if last.state == AlarmControlPanelState.ARMED_AWAY.value:
                     # Re-apply the armed indicator lights after a restart.
@@ -320,6 +334,20 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             self.hass.bus.async_listen(
                 EVENT_SKIP_SCHEDULED_ARM, self._skip_scheduled_arm_event
             )
+        )
+
+        self.async_on_remove(
+            self.hass.bus.async_listen(
+                EVENT_UNSKIP_SCHEDULED_ARM, self._unskip_scheduled_arm_event
+            )
+        )
+
+        self.async_on_remove(
+            self.hass.bus.async_listen(EVENT_TEST_SIREN, self._test_siren_event)
+        )
+
+        self.async_on_remove(
+            self.hass.bus.async_listen(EVENT_TEST_LIGHTS, self._test_lights_event)
         )
 
         # Buttons tapped on companion-app notifications (Disarm / Silence).
@@ -396,6 +424,16 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         self._cancel_timer()
         self._stop_siren_loop()
         self._stop_arming_flash()
+        self._cancel_light_timeout()
+
+    def _cancel_light_timeout(self) -> None:
+        if self._light_timeout_cancel:
+            self._light_timeout_cancel()
+            self._light_timeout_cancel = None
+
+    def _display_name(self, entity_id: str) -> str:
+        """Return custom Security name, HA friendly name, or entity_id."""
+        return friendly_name(self.hass, entity_id, self._device_names)
 
     # ------------------------------------------------------------ arming flash
 
@@ -614,7 +652,7 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             self.async_write_ha_state()
             if armed_like and entity_id not in self._offline_notified:
                 self._offline_notified.add(entity_id)
-                name = friendly_name(self.hass, entity_id)
+                name = self._display_name(entity_id)
                 _LOGGER.warning("Sensor %s went OFFLINE while armed", name)
                 self._log("alert", f"{name} went OFFLINE while armed")
                 self.hass.async_create_task(
@@ -630,7 +668,7 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             return
         if old_state.state == "unavailable" and entity_id in self._offline_notified:
             self._offline_notified.discard(entity_id)
-            name = friendly_name(self.hass, entity_id)
+            name = self._display_name(entity_id)
             self._log("shield", f"{name} is back online")
             self.hass.async_create_task(
                 async_notify_all(
@@ -655,7 +693,23 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
                 self._start_entry_delay(entity_id)
             else:
                 self.hass.async_create_task(self._async_trigger(entity_id))
-        elif state == AlarmControlPanelState.DISARMED:
+        elif state == AlarmControlPanelState.TRIGGERED:
+            if entity_id not in self._triggered_sensors:
+                self._triggered_sensors.add(entity_id)
+                name = self._display_name(entity_id)
+                _LOGGER.warning("Additional sensor triggered while ALARM active: %s", name)
+                self._log("alarm", f"Also triggered: {name}")
+                self.async_write_ha_state()
+                self.hass.async_create_task(
+                    async_notify_all(
+                        self.hass,
+                        self._notify_services,
+                        "🚨 ADDITIONAL SENSOR",
+                        f"{name} also detected activity while the alarm is active.",
+                        critical=self._critical_alerts,
+                    )
+                )
+        elif state in (AlarmControlPanelState.DISARMED, AlarmControlPanelState.ARMING):
             self.async_write_ha_state()
 
     @callback
@@ -827,6 +881,84 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         self._log("clock", f"Alerts turned off for {when}")
         self.async_write_ha_state()
 
+    @callback
+    def _unskip_scheduled_arm_event(self, event) -> None:
+        """Re-enable a previously skipped scheduled arm date (or clear all)."""
+        requested = (event.data or {}).get("date") if event else None
+        if isinstance(requested, str) and requested:
+            if requested not in self._schedule_skip_dates:
+                return
+            self._schedule_skip_dates = [
+                d for d in self._schedule_skip_dates if d != requested
+            ]
+            self._log("clock", f"Re-enabled scheduled arm for {requested}")
+        else:
+            if not self._schedule_skip_dates:
+                return
+            self._schedule_skip_dates = []
+            self._log("clock", "Re-enabled all skipped scheduled arms")
+        self.async_write_ha_state()
+
+    @callback
+    def _test_siren_event(self, _event) -> None:
+        """Briefly test configured sirens for 2 seconds."""
+        if not self._sirens:
+            return
+        self.hass.async_create_task(self._async_test_siren())
+
+    async def _async_test_siren(self) -> None:
+        _LOGGER.info("Testing sirens for 2s: %s", self._sirens)
+        await async_sirens_on(
+            self.hass,
+            self._sirens,
+            self._siren_tone,
+            2,
+            self._siren_volume,
+            self._siren_tones,
+        )
+
+        @callback
+        def _stop_test(_now) -> None:
+            if self._attr_alarm_state != AlarmControlPanelState.TRIGGERED:
+                self.hass.async_create_task(async_sirens_off(self.hass, self._sirens))
+
+        async_call_later(self.hass, 2, _stop_test)
+
+    @callback
+    def _test_lights_event(self, _event) -> None:
+        """Briefly preview the configured alarm light action for 3 seconds."""
+        if not self._lights:
+            return
+        self.hass.async_create_task(self._async_test_lights())
+
+    async def _async_test_lights(self) -> None:
+        _LOGGER.info("Testing alarm lights for 3s: %s", self._lights)
+        data: dict = {ATTR_ENTITY_ID: self._lights}
+        if self._light_mode == "flash_long":
+            data["flash"] = "long"
+        elif self._light_mode == "flash_short":
+            data["flash"] = "short"
+        elif self._light_mode == "solid_red":
+            data["color_name"] = "red"
+        elif self._light_mode == "solid_white":
+            data["color_name"] = "white"
+        try:
+            await self.hass.services.async_call("light", "turn_on", data, blocking=False)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Test light action failed (%s), plain turn_on", err)
+            await self.hass.services.async_call(
+                "light", "turn_on", {ATTR_ENTITY_ID: self._lights}, blocking=False
+            )
+
+        @callback
+        def _restore_after_test(_now) -> None:
+            if self._attr_alarm_state == AlarmControlPanelState.DISARMED:
+                self.hass.async_create_task(self._async_apply_indicator_lights(False))
+            elif self._attr_alarm_state == AlarmControlPanelState.ARMED_AWAY:
+                self.hass.async_create_task(self._async_apply_indicator_lights(True))
+
+        async_call_later(self.hass, 3, _restore_after_test)
+
     # --------------------------------------------------------- pre-arm check
 
     def _scheduled_arm_at(self, day_date) -> datetime | None:
@@ -899,7 +1031,7 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         when = f" before arming at {arm_at.strftime('%H:%M')}" if arm_at else ""
 
         def names(items: list[str]) -> str:
-            return ", ".join(friendly_name(self.hass, e) for e in items)
+            return ", ".join(self._display_name(e) for e in items)
 
         if not (open_sensors or dead_sensors or nodata_sensors or low):
             _LOGGER.debug("Pre-arm check passed%s", when)
@@ -926,7 +1058,7 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             parts.append(
                 "Low battery: "
                 + ", ".join(
-                    f"{friendly_name(self.hass, e)} ({b:.0f}%)" for e, b in low
+                    f"{self._display_name(e)} ({b:.0f}%)" for e, b in low
                 )
             )
         message = " | ".join(parts)
@@ -1026,13 +1158,13 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         if offline:
             parts.append(
                 "Offline: "
-                + ", ".join(friendly_name(self.hass, e) for e in offline)
+                + ", ".join(self._display_name(e) for e in offline)
             )
         if low:
             parts.append(
                 "Low battery: "
                 + ", ".join(
-                    f"{friendly_name(self.hass, e)} ({b:.0f}%)" for e, b in low
+                    f"{self._display_name(e)} ({b:.0f}%)" for e, b in low
                 )
             )
         message = " | ".join(parts)
@@ -1061,12 +1193,12 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             if open_sensors:
                 parts.append(
                     "open: "
-                    + ", ".join(friendly_name(self.hass, e) for e in open_sensors)
+                    + ", ".join(self._display_name(e) for e in open_sensors)
                 )
             if dead_sensors:
                 parts.append(
                     "offline: "
-                    + ", ".join(friendly_name(self.hass, e) for e in dead_sensors)
+                    + ", ".join(self._display_name(e) for e in dead_sensors)
                 )
             reason = " / ".join(parts)
             _LOGGER.warning("Cannot arm - %s", reason)
@@ -1106,7 +1238,37 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
     async def _async_set_armed(self, auto: bool = False) -> None:
         self._cancel_timer()
         self._stop_arming_flash()
+
+        # Re-verify sensors after the exit delay so a door left open while
+        # exiting cannot silently arm in an open state.
+        open_sensors, dead_sensors, _nodata = self._blocking_sensors()
+        if open_sensors or dead_sensors:
+            parts = []
+            if open_sensors:
+                parts.append(
+                    "open: " + ", ".join(self._display_name(e) for e in open_sensors)
+                )
+            if dead_sensors:
+                parts.append(
+                    "offline: " + ", ".join(self._display_name(e) for e in dead_sensors)
+                )
+            reason = " / ".join(parts)
+            self._attr_alarm_state = AlarmControlPanelState.DISARMED
+            _LOGGER.warning("Arming aborted after exit delay - %s", reason)
+            self._log("alert", f"Arming aborted - {reason}")
+            self.async_write_ha_state()
+            await self._async_apply_indicator_lights(False)
+            await async_notify_all(
+                self.hass,
+                self._notify_services,
+                "⚠️ Arming Failed",
+                f"Could not finish arming - {reason}",
+                critical=self._critical_alerts,
+            )
+            return
+
         self._offline_notified.clear()
+        self._triggered_sensors.clear()
         self._attr_alarm_state = AlarmControlPanelState.ARMED_AWAY
         self._log("shield", "Armed by schedule" if auto else "System armed")
         self.async_write_ha_state()
@@ -1158,7 +1320,9 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         self._cancel_timer()
         self._stop_siren_loop()
         self._stop_arming_flash()
+        self._cancel_light_timeout()
         self._offline_notified.clear()
+        self._triggered_sensors.clear()
         self._attr_alarm_state = AlarmControlPanelState.DISARMED
         self._last_triggered_by = None
         if was != AlarmControlPanelState.DISARMED:
@@ -1210,16 +1374,22 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
     # -------------------------------------------------------------- trigger
 
     async def _async_trigger(self, source_entity: str) -> None:
-        if self._attr_alarm_state == AlarmControlPanelState.DISARMED:
+        if (
+            source_entity != "manual"
+            and self._attr_alarm_state == AlarmControlPanelState.DISARMED
+        ):
             return
         self._cancel_timer()
+        self._cancel_light_timeout()
+        self._stop_arming_flash()
         self._attr_alarm_state = AlarmControlPanelState.TRIGGERED
         self._last_triggered_by = source_entity
+        self._triggered_sensors = {source_entity}
 
         name = (
             "manual trigger"
             if source_entity == "manual"
-            else friendly_name(self.hass, source_entity)
+            else self._display_name(source_entity)
         )
         self._log("alarm", f"ALARM triggered by {name}")
         self.async_write_ha_state()
@@ -1261,7 +1431,9 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
                             self._async_apply_indicator_lights(True)
                         )
 
-                async_call_later(self.hass, self._light_duration, _lights_timeout)
+                self._light_timeout_cancel = async_call_later(
+                    self.hass, self._light_duration, _lights_timeout
+                )
 
         await async_notify_all(
             self.hass,

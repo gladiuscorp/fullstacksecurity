@@ -28,6 +28,9 @@ from .const import (
     EVENT_RUN_HEALTH_CHECK,
     EVENT_RUN_PREARM_CHECK,
     EVENT_SKIP_SCHEDULED_ARM,
+    EVENT_TEST_LIGHTS,
+    EVENT_TEST_SIREN,
+    EVENT_UNSKIP_SCHEDULED_ARM,
     PANEL_JS_URL,
     PANEL_NAME,
     PANEL_URL_PATH,
@@ -92,16 +95,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
             if "lovelace" in hass.data and hasattr(hass.data["lovelace"], "resources"):
                 resources: ResourceStorageCollection = hass.data["lovelace"].resources
-                # Only add if not already present.
-                already = any(
-                    r.get("url", "").startswith(STATIC_URL_BASE)
-                    for r in (resources.async_items() if hasattr(resources, "async_items") else [])
+                # Add if missing, or update the URL when the integration version bumps.
+                existing = next(
+                    (
+                        r
+                        for r in (resources.async_items() if hasattr(resources, "async_items") else [])
+                        if r.get("url", "").startswith(STATIC_URL_BASE)
+                    ),
+                    None,
                 )
-                if not already:
+                if not existing:
                     await resources.async_create_item(
                         {"res_type": "module", "url": PANEL_JS_URL}
                     )
                     _LOGGER.debug("Registered Lovelace resource: %s", PANEL_JS_URL)
+                elif existing.get("url") != PANEL_JS_URL and existing.get("id"):
+                    await resources.async_update_item(
+                        existing["id"],
+                        {"res_type": "module", "url": PANEL_JS_URL},
+                    )
+                    _LOGGER.debug("Updated Lovelace resource URL: %s", PANEL_JS_URL)
         except Exception:  # noqa: BLE001
             _LOGGER.debug("Lovelace resource registration skipped (YAML mode or unavailable)")
         data["lovelace_resource_registered"] = True
@@ -136,6 +149,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             target = entries[0]
             options = dict(target.options)
             action = call.data.get("action")
+
+            # Require admin privileges for configuration mutations (automations
+            # without a user_id and non-admin skip/unskip actions remain allowed).
+            non_admin_actions = {
+                "skip_next_arm",
+                "skip_schedule_today",
+                "unskip_scheduled_arm",
+            }
+            if call.context.user_id and action not in non_admin_actions:
+                user = await hass.auth.async_get_user(call.context.user_id)
+                if user and not user.is_admin:
+                    _LOGGER.warning(
+                        "update_config(%s) rejected: user %s is not an admin",
+                        action,
+                        user.name,
+                    )
+                    return
 
             if action in ("add", "remove"):
                 list_key = call.data.get("type")
@@ -239,12 +269,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     {"date": skip_date} if isinstance(skip_date, str) else {},
                 )
                 return
+            elif action == "unskip_scheduled_arm":
+                skip_date = call.data.get("date")
+                hass.bus.async_fire(
+                    EVENT_UNSKIP_SCHEDULED_ARM,
+                    {"date": skip_date} if isinstance(skip_date, str) else {},
+                )
+                return
             elif action == "health_check":
                 # Manual "test now"; the alarm entity listens for this event.
                 hass.bus.async_fire(EVENT_RUN_HEALTH_CHECK)
                 return
             elif action == "prearm_check":
                 hass.bus.async_fire(EVENT_RUN_PREARM_CHECK)
+                return
+            elif action == "test_siren":
+                hass.bus.async_fire(EVENT_TEST_SIREN)
+                return
+            elif action == "test_lights":
+                hass.bus.async_fire(EVENT_TEST_LIGHTS)
                 return
             else:
                 _LOGGER.warning("update_config ignored: unknown action %s", action)

@@ -26,6 +26,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_CRITICAL_ALERTS,
+    CONF_DEVICE_NAMES,
     CONF_FLOOD,
     CONF_FLOOD_SIREN,
     CONF_SIREN_DURATION,
@@ -66,6 +67,16 @@ class FloodAlertSensor(BinarySensorEntity):
         options = entry.options
         self._attr_unique_id = f"{entry.entry_id}_flood"
         self._flood: list[str] = list(opt(options, CONF_FLOOD))
+        saved_names = opt(options, CONF_DEVICE_NAMES)
+        self._device_names: dict[str, str] = (
+            {
+                entity_id: name
+                for entity_id, name in saved_names.items()
+                if isinstance(entity_id, str) and isinstance(name, str)
+            }
+            if isinstance(saved_names, dict)
+            else {}
+        )
         self._sirens: list[str] = list(opt(options, CONF_SIRENS))
         self._siren_tone = str(opt(options, CONF_SIREN_TONE))
         saved_siren_tones = opt(options, CONF_SIREN_TONES)
@@ -181,7 +192,9 @@ class FloodAlertSensor(BinarySensorEntity):
             self.hass.async_create_task(self._async_clear())
 
     async def _async_alert(self, wet: list[str]) -> None:
-        names = ", ".join(friendly_name(self.hass, e) for e in wet)
+        names = ", ".join(
+            friendly_name(self.hass, e, self._device_names) for e in wet
+        )
         _LOGGER.warning("FLOOD DETECTED: %s", names)
         self.hass.bus.async_fire(EVENT_FLOOD, {"sensors": wet, "names": names})
 
