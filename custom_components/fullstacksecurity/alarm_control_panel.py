@@ -47,6 +47,7 @@ from .const import (
     CONF_HEALTH_CHECK_ENABLED,
     CONF_HEALTH_CHECK_DAYS,
     CONF_HEALTH_CHECK_TIMES,
+    CONF_INSTANT_SENSORS,
     CONF_LIGHT_DURATION,
     CONF_LIGHT_MODE,
     CONF_LIGHTS,
@@ -62,6 +63,7 @@ from .const import (
     CONF_SIREN_TONES,
     CONF_SIREN_VOLUME,
     CONF_SIRENS,
+    CONF_STALE_HOURS,
     CONF_VIBRATION,
     DEFAULTS,
     DOMAIN,
@@ -236,6 +238,13 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             t for t in (opt(options, CONF_HEALTH_CHECK_TIMES) or []) if isinstance(t, str) and t
         ]
         self._health_battery_threshold = int(opt(options, CONF_HEALTH_BATTERY_THRESHOLD))
+        self._stale_hours = max(0, int(opt(options, CONF_STALE_HOURS)))
+        raw_instant = opt(options, CONF_INSTANT_SENSORS)
+        self._instant_sensors: list[str] = (
+            [e for e in raw_instant if isinstance(e, str) and e]
+            if isinstance(raw_instant, list)
+            else []
+        )
         self._prearm_check_enabled = bool(opt(options, CONF_PREARM_CHECK_ENABLED))
         self._prearm_check_hours = max(
             PREARM_HOURS_MIN,
@@ -267,6 +276,8 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         self._history: list[dict] = []
         # Sensors already reported offline this armed session (avoid spam).
         self._offline_notified: set[str] = set()
+        # 24/7 critical devices (sirens / flood sensors) already reported offline.
+        self._always_offline_notified: set[str] = set()
         # Secondary sensors already logged during the current TRIGGERED alarm.
         self._triggered_sensors: set[str] = set()
 
@@ -308,7 +319,9 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         ):
             self.hass.async_create_task(self._async_apply_indicator_lights(False))
 
-        watched = self._doors + self._vibration + self._buttons
+        watched = list(dict.fromkeys(
+            self._doors + self._vibration + self._buttons + self._flood + self._sirens
+        ))
         if watched:
             self.async_on_remove(
                 async_track_state_change_event(self.hass, watched, self._watched_changed)
@@ -614,6 +627,9 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             "health_check_days": self._health_check_days,
             "health_check_times": self._health_check_times,
             "health_battery_threshold": self._health_battery_threshold,
+            "stale_hours": self._stale_hours,
+            "stale_sensors": self._stale_sensors(),
+            "instant_sensors": self._instant_sensors,
             "open_sensors": open_sensors,
             "unavailable_sensors": dead_sensors,
             "nodata_sensors": nodata_sensors,
@@ -637,6 +653,42 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
 
         if entity_id in self._buttons:
             self._handle_button(new_state)
+            return
+
+        # 24/7 offline monitoring for sirens and flood sensors (even when disarmed).
+        is_always_monitored = entity_id in self._flood or entity_id in self._sirens
+        is_security_sensor = entity_id in self._doors or entity_id in self._vibration
+        if is_always_monitored and not is_security_sensor:
+            if new_state.state == "unavailable" and old_state.state != "unavailable":
+                self.async_write_ha_state()
+                if entity_id not in self._always_offline_notified:
+                    self._always_offline_notified.add(entity_id)
+                    name = self._display_name(entity_id)
+                    kind = "Siren" if entity_id in self._sirens else "Flood sensor"
+                    _LOGGER.warning("%s %s went OFFLINE", kind, name)
+                    self._log("alert", f"{kind} {name} went OFFLINE")
+                    self.hass.async_create_task(
+                        async_notify_all(
+                            self.hass,
+                            self._notify_services,
+                            f"⚠️ {kind.upper()} OFFLINE",
+                            f"{name} went offline — check power, battery, or Zigbee signal.",
+                            critical=self._critical_alerts,
+                        )
+                    )
+            elif old_state.state == "unavailable" and entity_id in self._always_offline_notified:
+                self._always_offline_notified.discard(entity_id)
+                name = self._display_name(entity_id)
+                self._log("shield", f"{name} is back online")
+                self.async_write_ha_state()
+                self.hass.async_create_task(
+                    async_notify_all(
+                        self.hass,
+                        self._notify_services,
+                        "Security",
+                        f"{name} is back online.",
+                    )
+                )
             return
 
         # A security sensor dropping offline while armed is either a dying
@@ -689,7 +741,7 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
 
         state = self._attr_alarm_state
         if state == AlarmControlPanelState.ARMED_AWAY:
-            if self._entry_delay > 0:
+            if self._entry_delay > 0 and entity_id not in self._instant_sensors:
                 self._start_entry_delay(entity_id)
             else:
                 self.hass.async_create_task(self._async_trigger(entity_id))
@@ -1022,18 +1074,20 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         a sensor going quiet later that night.
         """
         open_sensors, dead_sensors, nodata_sensors = self._blocking_sensors()
-        low: list[tuple[str, float]] = []
+        low: list[tuple[str, float | None]] = []
         for entity_id in self._all_configured_entities():
             battery = self._battery_for(entity_id)
-            if battery is not None and battery < self._health_battery_threshold:
+            is_low_flag = self._battery_low_for(entity_id)
+            if (battery is not None and battery < self._health_battery_threshold) or is_low_flag:
                 low.append((entity_id, battery))
+        stale = self._stale_sensors()
 
         when = f" before arming at {arm_at.strftime('%H:%M')}" if arm_at else ""
 
         def names(items: list[str]) -> str:
             return ", ".join(self._display_name(e) for e in items)
 
-        if not (open_sensors or dead_sensors or nodata_sensors or low):
+        if not (open_sensors or dead_sensors or nodata_sensors or low or stale):
             _LOGGER.debug("Pre-arm check passed%s", when)
             self._log("clock", f"Pre-arm check passed{when}")
             self.async_write_ha_state()
@@ -1054,11 +1108,14 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             parts.append(f"Offline: {names(dead_sensors)}")
         if nodata_sensors:
             parts.append(f"No recent report: {names(nodata_sensors)}")
+        if stale:
+            parts.append(f"Silent >{self._stale_hours}h: {names(stale)}")
         if low:
             parts.append(
                 "Low battery: "
                 + ", ".join(
-                    f"{self._display_name(e)} ({b:.0f}%)" for e, b in low
+                    f"{self._display_name(e)} ({b:.0f}%)" if b is not None else f"{self._display_name(e)} (low)"
+                    for e, b in low
                 )
             )
         message = " | ".join(parts)
@@ -1096,6 +1153,17 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
                 out.append(e)
         return out
 
+    def _entity_bases(self, entity_id: str) -> set[str]:
+        obj = entity_id.split(".", 1)[1] if "." in entity_id else entity_id
+        bases = {obj}
+        for suffix in (
+            "_contact", "_action", "_vibration", "_occupancy", "_water_leak",
+            "_moisture", "_state", "_opening", "_button", "_alarm",
+        ):
+            if obj.endswith(suffix):
+                bases.add(obj[: -len(suffix)])
+        return bases
+
     def _battery_for(self, entity_id: str) -> float | None:
         """Battery % from the entity's own attribute or a sibling _battery sensor."""
         state = self.hass.states.get(entity_id)
@@ -1104,15 +1172,7 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
                 value = state.attributes.get(key)
                 if isinstance(value, (int, float)):
                     return float(value)
-        obj = entity_id.split(".", 1)[1] if "." in entity_id else entity_id
-        bases = {obj}
-        for suffix in (
-            "_contact", "_action", "_vibration", "_occupancy", "_water_leak",
-            "_moisture", "_state", "_opening", "_button",
-        ):
-            if obj.endswith(suffix):
-                bases.add(obj[: -len(suffix)])
-        for base in bases:
+        for base in self._entity_bases(entity_id):
             batt = self.hass.states.get(f"sensor.{base}_battery")
             if batt is not None:
                 try:
@@ -1121,28 +1181,82 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
                     continue
         return None
 
+    def _battery_low_for(self, entity_id: str) -> bool:
+        """True if the entity or a sibling binary_sensor.<base>_battery_low is ON."""
+        state = self.hass.states.get(entity_id)
+        if state and state.attributes.get("battery_low") is True:
+            return True
+        for base in self._entity_bases(entity_id):
+            low = self.hass.states.get(f"binary_sensor.{base}_battery_low")
+            if low is not None and low.state == STATE_ON:
+                return True
+        return False
+
+    def _last_seen_for(self, entity_id: str) -> datetime | None:
+        """Most recent check-in timestamp for a sensor (Z2M last_seen or HA state)."""
+        candidates: list[datetime] = []
+        state = self.hass.states.get(entity_id)
+        if state:
+            for attr_key in ("last_seen",):
+                raw = state.attributes.get(attr_key)
+                if isinstance(raw, str):
+                    parsed = dt_util.parse_datetime(raw)
+                    if parsed:
+                        candidates.append(dt_util.as_utc(parsed))
+            ts = getattr(state, "last_reported", None) or state.last_updated
+            if ts:
+                candidates.append(dt_util.as_utc(ts))
+        for base in self._entity_bases(entity_id):
+            ls = self.hass.states.get(f"sensor.{base}_last_seen")
+            if ls and ls.state not in ("unknown", "unavailable", ""):
+                parsed = dt_util.parse_datetime(ls.state)
+                if parsed:
+                    candidates.append(dt_util.as_utc(parsed))
+        return max(candidates) if candidates else None
+
+    def _stale_sensors(self) -> list[str]:
+        """Door, vibration, and flood sensors silent longer than stale_hours."""
+        if self._stale_hours <= 0:
+            return []
+        cutoff = dt_util.utcnow() - timedelta(hours=self._stale_hours)
+        stale: list[str] = []
+        seen: set[str] = set()
+        for entity_id in self._doors + self._vibration + self._flood:
+            if entity_id in seen:
+                continue
+            seen.add(entity_id)
+            state = self.hass.states.get(entity_id)
+            if state is None or state.state == "unavailable":
+                continue  # already reported as offline
+            last_seen = self._last_seen_for(entity_id)
+            if last_seen and last_seen < cutoff:
+                stale.append(entity_id)
+        return stale
+
     @callback
     def _health_check_event(self, event) -> None:
         self.hass.async_create_task(self._async_run_health_check(force=True))
 
     async def _async_run_health_check(self, force: bool = False) -> None:
-        """Scan every device for offline/low-battery and notify if any found.
+        """Scan every device for offline/low-battery/stale and notify if any found.
 
         force=True (manual "test now") also sends an all-clear so the user can
         confirm notifications are wired up.
         """
         offline: list[str] = []
-        low: list[tuple[str, float]] = []
+        low: list[tuple[str, float | None]] = []
         for entity_id in self._all_configured_entities():
             state = self.hass.states.get(entity_id)
             if state is None or state.state == "unavailable":
                 offline.append(entity_id)
                 continue
             battery = self._battery_for(entity_id)
-            if battery is not None and battery < self._health_battery_threshold:
+            is_low_flag = self._battery_low_for(entity_id)
+            if (battery is not None and battery < self._health_battery_threshold) or is_low_flag:
                 low.append((entity_id, battery))
+        stale = self._stale_sensors()
 
-        if not offline and not low:
+        if not offline and not low and not stale:
             _LOGGER.debug("Health check passed: all devices OK")
             if force:
                 count = len(self._all_configured_entities())
@@ -1160,11 +1274,17 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
                 "Offline: "
                 + ", ".join(self._display_name(e) for e in offline)
             )
+        if stale:
+            parts.append(
+                f"Silent >{self._stale_hours}h: "
+                + ", ".join(self._display_name(e) for e in stale)
+            )
         if low:
             parts.append(
                 "Low battery: "
                 + ", ".join(
-                    f"{self._display_name(e)} ({b:.0f}%)" for e, b in low
+                    f"{self._display_name(e)} ({b:.0f}%)" if b is not None else f"{self._display_name(e)} (low)"
+                    for e, b in low
                 )
             )
         message = " | ".join(parts)

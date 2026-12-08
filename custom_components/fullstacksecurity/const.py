@@ -1,7 +1,7 @@
 """Constants for the FullStack Security integration."""
 
 DOMAIN = "fullstacksecurity"
-VERSION = "2.18.1"
+VERSION = "2.19.0"
 
 PANEL_URL_PATH = "fullstacksecurity"
 PANEL_NAME = "fullstacksecurity-panel"
@@ -65,6 +65,8 @@ CONF_HEALTH_CHECK_ENABLED = "health_check_enabled"
 CONF_HEALTH_CHECK_DAYS = "health_check_days"
 CONF_HEALTH_CHECK_TIMES = "health_check_times"
 CONF_HEALTH_BATTERY_THRESHOLD = "health_battery_threshold"
+CONF_STALE_HOURS = "stale_hours"
+CONF_INSTANT_SENSORS = "instant_sensors"
 # Pre-arm check: a few hours before a scheduled arm, look for anything that
 # would stop the system arming cleanly and warn the chosen phones in time.
 CONF_PREARM_CHECK_ENABLED = "prearm_check_enabled"
@@ -99,6 +101,8 @@ SETTINGS_KEYS = (
     CONF_HEALTH_CHECK_DAYS,
     CONF_HEALTH_CHECK_TIMES,
     CONF_HEALTH_BATTERY_THRESHOLD,
+    CONF_STALE_HOURS,
+    CONF_INSTANT_SENSORS,
     CONF_PREARM_CHECK_ENABLED,
     CONF_PREARM_CHECK_HOURS,
     CONF_PREARM_NOTIFY_SERVICES,
@@ -143,6 +147,8 @@ DEFAULTS = {
     CONF_HEALTH_CHECK_DAYS: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
     CONF_HEALTH_CHECK_TIMES: ["09:00", "21:00"],
     CONF_HEALTH_BATTERY_THRESHOLD: 20,
+    CONF_STALE_HOURS: 36,
+    CONF_INSTANT_SENSORS: [],
     CONF_PREARM_CHECK_ENABLED: True,
     CONF_PREARM_CHECK_HOURS: 2,
     CONF_PREARM_NOTIFY_SERVICES: [],

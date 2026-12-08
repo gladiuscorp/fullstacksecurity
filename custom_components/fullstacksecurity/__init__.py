@@ -23,6 +23,7 @@ from .const import (
     DOMAIN,
     CONF_DEVICE_NAMES,
     CONF_DEVICE_ZONES,
+    CONF_INSTANT_SENSORS,
     CONF_SIREN_TONES,
     ENTITY_LIST_KEYS,
     EVENT_RUN_HEALTH_CHECK,
@@ -193,12 +194,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     names = dict(options.get(CONF_DEVICE_NAMES) or {})
                     zones = dict(options.get(CONF_DEVICE_ZONES) or {})
                     siren_tones = dict(options.get(CONF_SIREN_TONES) or {})
+                    instant = [
+                        e for e in (options.get(CONF_INSTANT_SENSORS) or [])
+                        if e != entity_id
+                    ]
                     names.pop(entity_id, None)
                     zones.pop(entity_id, None)
                     siren_tones.pop(entity_id, None)
                     options[CONF_DEVICE_NAMES] = names
                     options[CONF_DEVICE_ZONES] = zones
                     options[CONF_SIREN_TONES] = siren_tones
+                    options[CONF_INSTANT_SENSORS] = instant
             elif action == "rename":
                 entity_id = call.data.get("entity_id")
                 name = call.data.get("name", "")

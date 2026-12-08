@@ -1,4 +1,4 @@
-/* FullStack Security - sidebar panel/card (v2.18.1) */
+/* FullStack Security - sidebar panel/card (v2.19.0) */
 (() => {
   const LISTS = {
     doors: { title: "Door / Window sensors", icon: "mdi:door" },
@@ -40,6 +40,7 @@
     "arming_flash", "flood_siren", "notify_services",
     "notify_arm_disarm", "critical_alerts", "schedules_enabled", "schedules", "schedule_skip_dates",
     "health_check_enabled", "health_check_days", "health_check_times", "health_battery_threshold",
+    "stale_hours", "instant_sensors",
     "prearm_check_enabled", "prearm_check_hours", "prearm_notify_services",
     "prearm_notify_all_clear",
   ];
@@ -386,6 +387,21 @@
         if (c && !isNaN(parseFloat(c.state))) return parseFloat(c.state);
       }
       return null;
+    }
+
+    _batteryLowFor(entityId) {
+      const s = this._hass.states[entityId];
+      if (s && s.attributes && s.attributes.battery_low === true) return true;
+      const obj = entityId.split(".")[1] || "";
+      const bases = new Set([
+        obj,
+        obj.replace(/_(contact|action|vibration|occupancy|water_leak|moisture|state|opening|button|alarm)$/, ""),
+      ]);
+      for (const b of bases) {
+        const c = this._hass.states[`binary_sensor.${b}_battery_low`];
+        if (c && c.state === "on") return true;
+      }
+      return false;
     }
 
     _lqiFor(entityId) {
@@ -780,6 +796,18 @@
         .edit { background: none; border: none; cursor: pointer; flex: none; color: var(--secondary-text-color); padding: 6px; border-radius: 50%; display: flex; }
         .edit:hover { color: var(--primary-color); background: color-mix(in srgb, var(--primary-color) 12%, transparent); }
         .edit ha-icon { --mdc-icon-size: 18px; color: inherit; }
+        .mode-toggle {
+          flex: none; padding: 4px 9px; border-radius: 99px; cursor: pointer;
+          font: inherit; font-size: 10px; font-weight: 700; letter-spacing: .5px;
+          border: 1px solid var(--fss-border); background: transparent;
+          color: var(--secondary-text-color); transition: all .15s;
+        }
+        .mode-toggle:hover { border-color: var(--primary-color); color: var(--primary-color); }
+        .mode-toggle.instant {
+          border-color: color-mix(in srgb, var(--fss-amber) 60%, transparent);
+          color: var(--fss-amber);
+          background: color-mix(in srgb, var(--fss-amber) 14%, transparent);
+        }
         .siren-control { padding: 14px 0; border-bottom: 1px solid var(--fss-border); }
         .siren-control:last-child { border-bottom: none; padding-bottom: 0; }
         .siren-name { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; margin-bottom: 10px; }
@@ -1219,9 +1247,15 @@
                 <label><input type="checkbox" value="sun"> Sun</label>
               </div>
             </div>
-            <div class="field" style="margin-top:14px;">
-              <label>Low battery warning below (%)</label>
-              <input type="number" min="1" max="100" id="f-health_battery_threshold" value="20">
+            <div class="grid2" style="margin-top:14px;">
+              <div class="field">
+                <label>Low battery warning below (%)</label>
+                <input type="number" min="1" max="100" id="f-health_battery_threshold" value="20">
+              </div>
+              <div class="field">
+                <label>Silent sensor warning after (hours, 0 = off)</label>
+                <input type="number" min="0" max="168" id="f-stale_hours" value="36">
+              </div>
             </div>
             <button id="health-test-btn" class="add-btn" style="margin-top:14px;">Send a test health report now</button>
             </div>
@@ -1332,6 +1366,25 @@
             });
             this._toast(`Removed ${this._name(id)}`);
           }
+          return;
+        }
+        const instBtn = e.target.closest("[data-toggle-instant]");
+        if (instBtn) {
+          const entityId = instBtn.dataset.toggleInstant;
+          const current = new Set(this._attrs().instant_sensors || []);
+          const nextInstant = !current.has(entityId);
+          if (nextInstant) current.add(entityId);
+          else current.delete(entityId);
+          instBtn.disabled = true;
+          this._hass.callService("fullstacksecurity", "update_config", {
+            action: "settings",
+            instant_sensors: [...current],
+          }).then(() => {
+            this._toast(`${this._name(entityId)}: ${nextInstant ? "Instant alarm (no entry delay)" : "Uses entry delay"}`);
+          }).catch((err) => {
+            instBtn.disabled = false;
+            this._toast(`Update failed: ${err.message || err}`, false);
+          });
           return;
         }
         const rename = e.target.closest("[data-rename]");
@@ -1699,6 +1752,8 @@
       ].filter(Boolean);
       data.health_battery_threshold = Math.min(100, Math.max(1,
         parseInt(this.$("#f-health_battery_threshold").value, 10) || 20));
+      const rawStale = parseInt(this.$("#f-stale_hours").value, 10);
+      data.stale_hours = isNaN(rawStale) ? 36 : Math.min(168, Math.max(0, rawStale));
       data.prearm_check_enabled = this.$("#f-prearm_check_enabled").checked;
       data.prearm_check_hours = Math.min(12, Math.max(1,
         parseInt(this.$("#f-prearm_check_hours").value, 10) || 2));
@@ -1907,10 +1962,13 @@
       const st = this._deviceState(listKey, entityId);
       const zone = this._zoneFor(entityId);
       const subtitle = zone === "Unassigned" ? entityId : `${zone} · ${entityId}`;
+      const canInstant = removable && (listKey === "doors" || listKey === "vibration");
+      const isInstant = (this._attrs().instant_sensors || []).includes(entityId);
       return `
         <div class="row${removable ? "" : " clickable"}"${removable ? "" : ` data-more-info="${escapeHtml(entityId)}"`}>
           <ha-icon icon="${LISTS[listKey].icon}"></ha-icon>
           <span class="nm">${escapeHtml(this._name(entityId))}<span class="eid">${escapeHtml(subtitle)}</span></span>
+          ${canInstant ? `<button class="mode-toggle ${isInstant ? "instant" : ""}" data-toggle-instant="${escapeHtml(entityId)}" title="${isInstant ? "Triggers alarm immediately (click to use entry delay)" : "Uses entry delay (click for instant alarm)"}">${isInstant ? "⚡ INSTANT" : "DELAY"}</button>` : ""}
           <span class="pill ${st.cls}">${st.text}</span>
           ${removable ? `<button class="edit" title="Rename in Security" data-rename="${escapeHtml(entityId)}"><ha-icon icon="mdi:pencil-outline"></ha-icon></button>` : ""}
           ${removable ? `<button class="rm" title="Remove" data-remove="${escapeHtml(entityId)}" data-list="${listKey}"><ha-icon icon="mdi:close"></ha-icon></button>` : ""}
@@ -1968,7 +2026,10 @@
       const st = this._deviceState(listKey, entityId);
       const zone = this._zoneFor(entityId);
       const kind = listKey === "doors" ? "Door / Window" : (listKey === "vibration" ? "Vibration" : "Water Leak");
-      const sub = zone !== "Unassigned" ? `${zone} · ${kind}` : kind;
+      const isInstant = (listKey === "doors" || listKey === "vibration") &&
+        (this._attrs().instant_sensors || []).includes(entityId);
+      const baseSub = zone !== "Unassigned" ? `${zone} · ${kind}` : kind;
+      const sub = isInstant ? `${baseSub} · ⚡ Instant` : baseSub;
       const tone = st.cls.includes("alert") ? "is-alert" : (st.cls.includes("water") ? "is-water" : (st.cls.includes("warn") ? "is-warn" : (st.cls.includes("safe") ? "is-safe" : "")));
       const icon = listKey === "doors"
         ? (st.text === "OPEN" ? "mdi:door-open" : "mdi:door-closed")
@@ -2134,43 +2195,55 @@
     _renderHealth() {
       const rawThresh = this._attrs().health_battery_threshold;
       const threshold = typeof rawThresh === "number" && rawThresh > 0 ? rawThresh : 20;
+      const staleHours = this._attrs().stale_hours !== undefined ? this._attrs().stale_hours : 36;
+      const staleSet = new Set(this._attrs().stale_sensors || []);
       const hintEl = this.$("#health-hint");
       if (hintEl) {
-        hintEl.textContent = `Battery and signal come from zigbee2mqtt. Replace batteries below ${threshold}%.`;
+        hintEl.textContent = `Battery, low-battery flags, and signal come from zigbee2mqtt. Replace batteries below ${threshold}%.` +
+          (staleHours > 0 ? ` Sensors silent >${staleHours}h are flagged.` : "");
       }
       const rows = [];
       for (const [key, meta] of Object.entries(LISTS)) {
         for (const id of this._configured(key)) {
           const s = this._hass.states[id];
           const unavailable = !s || s.state === "unavailable" || s.state === "unknown";
+          const battery = this._batteryFor(id);
+          const batteryLow = this._batteryLowFor(id);
+          const stale = !unavailable && staleSet.has(id);
           rows.push({
             id, key, meta,
             unavailable,
-            battery: this._batteryFor(id),
+            battery,
+            batteryLow,
+            stale,
             lqi: this._lqiFor(id),
           });
         }
       }
-      // Problems first: unavailable, then low battery, then the rest.
+      // Problems first: unavailable, then low battery / hardware low flag, then silent, then the rest.
+      const isLow = (r) => r.batteryLow || (r.battery !== null && r.battery < threshold);
       rows.sort((a, b) => {
-        const rank = (r) => (r.unavailable ? 0 : (r.battery !== null && r.battery < threshold ? 1 : 2));
+        const rank = (r) => (r.unavailable ? 0 : (isLow(r) ? 1 : (r.stale ? 2 : 3)));
         return rank(a) - rank(b) || this._name(a.id).localeCompare(this._name(b.id));
       });
 
       const unavailCount = rows.filter((r) => r.unavailable).length;
-      const lowBatt = rows.filter((r) => !r.unavailable && r.battery !== null && r.battery < threshold).length;
-      const okCount = rows.length - unavailCount - lowBatt;
+      const lowBatt = rows.filter((r) => !r.unavailable && isLow(r)).length;
+      const staleCount = rows.filter((r) => !r.unavailable && !isLow(r) && r.stale).length;
+      const okCount = rows.length - unavailCount - lowBatt - staleCount;
 
       this.$("#health-summary").innerHTML = `
         <span class="chip good"><ha-icon icon="mdi:check-circle"></ha-icon>${okCount} healthy</span>
         <span class="chip ${lowBatt ? "warn" : ""}"><ha-icon icon="mdi:battery-alert"></ha-icon>${lowBatt} low battery</span>
+        ${staleCount ? `<span class="chip warn"><ha-icon icon="mdi:clock-alert-outline"></ha-icon>${staleCount} silent</span>` : ""}
         <span class="chip ${unavailCount ? "bad" : ""}"><ha-icon icon="mdi:lan-disconnect"></ha-icon>${unavailCount} unavailable</span>`;
 
       const battPill = (r) => {
+        if (r.batteryLow && r.battery === null) return `<span class="pill alert static">🔋 LOW</span>`;
         if (r.battery === null) return `<span class="pill idle static">MAINS / N/A</span>`;
         const v = Math.round(r.battery);
-        const cls = v < threshold ? "alert" : (v < Math.max(50, threshold + 15) ? "warn" : "safe");
-        return `<span class="pill ${cls} static">🔋 ${v}%</span>`;
+        const cls = (r.batteryLow || v < threshold) ? "alert" : (v < Math.max(50, threshold + 15) ? "warn" : "safe");
+        return `<span class="pill ${cls} static">🔋 ${v}%${r.batteryLow ? " LOW" : ""}</span>`;
       };
 
       this.$("#health-list").innerHTML = rows.length
@@ -2181,6 +2254,7 @@
               <span class="h-meta">
                 <span class="lqi">${r.lqi !== null ? `LQI ${Math.round(r.lqi)}` : ""}</span>
                 ${battPill(r)}
+                ${r.stale ? `<span class="pill warn static">SILENT</span>` : ""}
                 <span class="pill ${r.unavailable ? "alert" : "safe"} static">${r.unavailable ? "OFFLINE" : "ONLINE"}</span>
               </span>
             </div>`).join("")
@@ -2353,6 +2427,7 @@
       set("#f-health_time1", times[0] || "09:00");
       set("#f-health_time2", times[1] || "");
       set("#f-health_battery_threshold", a.health_battery_threshold !== undefined ? a.health_battery_threshold : 20);
+      set("#f-stale_hours", a.stale_hours !== undefined ? a.stale_hours : 36);
       const days = Array.isArray(a.health_check_days) ? a.health_check_days : ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
       this.$$("#f-health_days input[type=checkbox]").forEach(cb => {
           cb.checked = days.includes(cb.value);
