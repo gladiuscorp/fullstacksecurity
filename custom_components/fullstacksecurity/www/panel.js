@@ -1,4 +1,4 @@
-/* FullStack Security - sidebar panel/card (v2.18.0) */
+/* FullStack Security - sidebar panel/card (v2.18.1) */
 (() => {
   const LISTS = {
     doors: { title: "Door / Window sensors", icon: "mdi:door" },
@@ -83,6 +83,11 @@
         "power", "energy", "illuminance", "timestamp"].includes(deviceClass);
   }
 
+  function isDiagnosticBinary(entityId, deviceClass) {
+    return /_battery(_low)?$|_tamper$|_update$|_connectivity$|_charging$|_power$|_problem$/.test(entityId) ||
+      ["battery", "battery_charging", "update", "problem", "tamper", "connectivity", "plug", "power"].includes(deviceClass);
+  }
+
   function isCandidateForList(listKey, entityId, state, conservative = false) {
     if (!state || entityId.includes("fullstack_security")) return false;
     const domain = entityId.split(".")[0];
@@ -90,14 +95,17 @@
     const haystack = (entityId + " " + (state.attributes.friendly_name || "")).toLowerCase();
     switch (listKey) {
       case "doors":
+        if (isDiagnosticBinary(entityId, deviceClass)) return false;
         return domain === "binary_sensor" &&
           (["door", "window", "garage_door", "opening"].includes(deviceClass) ||
             (!deviceClass && /door|window|contact/.test(haystack)));
       case "vibration":
+        if (isDiagnosticBinary(entityId, deviceClass)) return false;
         return domain === "binary_sensor" &&
           (["vibration", "moving", "motion", "occupancy"].includes(deviceClass) ||
             /vibrat|shake|motion|occupancy/.test(haystack));
       case "flood":
+        if (isDiagnosticBinary(entityId, deviceClass)) return false;
         return domain === "binary_sensor" &&
           (deviceClass === "moisture" || /water|leak|flood|moist/.test(haystack));
       case "sirens":
@@ -453,7 +461,7 @@
         }
         .tabs button.active { opacity: 1; border-bottom-color: var(--app-header-text-color, #fff); }
         .tabs button ha-icon { --mdc-icon-size: 15px; margin-right: 6px; vertical-align: -2px; }
-        main { max-width: 860px; margin: 0 auto; padding: 20px 16px 60px; }
+        main { max-width: 960px; margin: 0 auto; padding: 20px 18px 60px; }
         .view { display: none; }
         .view.active { display: block; }
         .card {
@@ -509,14 +517,25 @@
         }
 
         /* hero */
-        .hero { text-align: center; padding: 32px 20px 26px; position: relative; overflow: hidden; }
+        .hero {
+          text-align: center; padding: 34px 24px 26px; position: relative; overflow: hidden;
+          background:
+            radial-gradient(ellipse 65% 55% at 50% 0%, color-mix(in srgb, var(--st-color, var(--fss-green)) 16%, transparent), transparent 72%),
+            var(--fss-card);
+        }
         .hero::before {
-          content: ""; position: absolute; inset: 0 0 auto 0; height: 5px;
+          content: ""; position: absolute; inset: 0 0 auto 0; height: 4px;
           background: var(--st-color, var(--fss-green));
         }
-        .hero ha-icon { --mdc-icon-size: 72px; color: var(--st-color, var(--fss-green)); }
+        .hero-badge {
+          width: 86px; height: 86px; margin: 0 auto 12px; border-radius: 50%;
+          display: flex; align-items: center; justify-content: center;
+          background: color-mix(in srgb, var(--st-color, var(--fss-green)) 14%, transparent);
+          box-shadow: 0 0 0 1px color-mix(in srgb, var(--st-color, var(--fss-green)) 28%, transparent);
+        }
+        .hero-badge ha-icon { --mdc-icon-size: 46px; color: var(--st-color, var(--fss-green)); }
         #hero-state {
-          font-size: 30px; font-weight: 800; letter-spacing: 2px; margin: 10px 0 4px;
+          font-size: 28px; font-weight: 800; letter-spacing: 2.2px; margin: 4px 0 4px;
           color: var(--st-color, var(--fss-green));
         }
         #hero-sub { color: var(--secondary-text-color); font-size: 14px; min-height: 20px; }
@@ -526,15 +545,74 @@
         .bar { height: 6px; border-radius: 3px; background: var(--fss-border); overflow: hidden; }
         #bar-fill { height: 100%; width: 0%; background: var(--st-color, var(--fss-amber)); transition: width .25s linear; }
         #main-btn {
-          margin-top: 22px; width: 100%; max-width: 340px;
-          padding: 16px; font-size: 16px; font-weight: 700; letter-spacing: 1px;
+          margin-top: 20px; width: 100%; max-width: 320px;
+          padding: 15px; font-size: 15px; font-weight: 700; letter-spacing: 1.2px;
           border: none; border-radius: 12px; cursor: pointer; color: #fff;
           background: var(--st-color, var(--fss-green));
-          transition: filter .15s, transform .1s;
+          box-shadow: 0 6px 20px color-mix(in srgb, var(--st-color, var(--fss-green)) 32%, transparent);
+          transition: filter .15s, transform .1s, box-shadow .15s;
         }
-        #main-btn:hover { filter: brightness(1.1); }
+        #main-btn:hover { filter: brightness(1.08); }
         #main-btn:active { transform: scale(.98); }
-        #main-btn:disabled { opacity: .4; cursor: not-allowed; filter: none; transform: none; }
+        #main-btn:disabled { opacity: .4; cursor: not-allowed; filter: none; transform: none; box-shadow: none; }
+        /* quick stats strip under hero */
+        .stats-bar {
+          display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+          gap: 10px; margin-bottom: 18px;
+        }
+        .stats-bar[hidden] { display: none; }
+        .stat-pill {
+          display: flex; align-items: center; gap: 10px;
+          padding: 12px 14px; border-radius: var(--fss-radius);
+          background: var(--fss-card); border: 1px solid var(--fss-border);
+        }
+        .stat-pill ha-icon { --mdc-icon-size: 20px; color: var(--secondary-text-color); flex: none; }
+        .stat-pill.ok ha-icon { color: var(--fss-green); }
+        .stat-pill.warn { border-color: color-mix(in srgb, var(--fss-amber) 45%, var(--fss-border)); }
+        .stat-pill.warn ha-icon { color: var(--fss-amber); }
+        .stat-pill.alert { border-color: color-mix(in srgb, var(--fss-red) 55%, var(--fss-border)); }
+        .stat-pill.alert ha-icon { color: var(--fss-red); }
+        .stat-pill .st-lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--secondary-text-color); font-weight: 600; }
+        .stat-pill .st-val { font-size: 14px; font-weight: 700; color: var(--primary-text-color); }
+        /* 2-column sensor tile grid on dashboard */
+        .tile-grid {
+          display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+          gap: 10px; margin-top: 8px;
+        }
+        .sensor-tile {
+          display: flex; align-items: center; gap: 12px;
+          padding: 12px 14px; border-radius: 10px; cursor: pointer;
+          background: var(--secondary-background-color, rgba(127,127,127,.07));
+          border: 1px solid var(--fss-border);
+          transition: border-color .15s, background .15s, transform .1s;
+        }
+        .sensor-tile:hover {
+          border-color: color-mix(in srgb, var(--primary-color) 55%, var(--fss-border));
+          background: color-mix(in srgb, var(--primary-color) 6%, var(--secondary-background-color, rgba(127,127,127,.07)));
+        }
+        .sensor-tile.is-alert { border-color: color-mix(in srgb, var(--fss-red) 55%, var(--fss-border)); }
+        .sensor-tile.is-water { border-color: color-mix(in srgb, var(--fss-blue) 55%, var(--fss-border)); }
+        .sensor-tile.is-warn { border-color: color-mix(in srgb, var(--fss-amber) 50%, var(--fss-border)); }
+        .sensor-tile .tile-ico {
+          width: 34px; height: 34px; border-radius: 9px; flex: none;
+          display: flex; align-items: center; justify-content: center;
+          background: color-mix(in srgb, var(--secondary-text-color) 11%, transparent);
+          color: var(--secondary-text-color);
+        }
+        .sensor-tile.is-safe .tile-ico { color: var(--fss-green); background: color-mix(in srgb, var(--fss-green) 13%, transparent); }
+        .sensor-tile.is-alert .tile-ico { color: var(--fss-red); background: color-mix(in srgb, var(--fss-red) 14%, transparent); }
+        .sensor-tile.is-water .tile-ico { color: var(--fss-blue); background: color-mix(in srgb, var(--fss-blue) 14%, transparent); }
+        .sensor-tile.is-warn .tile-ico { color: var(--fss-amber); background: color-mix(in srgb, var(--fss-amber) 15%, transparent); }
+        .sensor-tile .tile-ico ha-icon { --mdc-icon-size: 19px; }
+        .sensor-tile .tile-info { flex: 1; min-width: 0; }
+        .sensor-tile .tile-name {
+          font-size: 14px; font-weight: 600; color: var(--primary-text-color);
+          overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        .sensor-tile .tile-sub {
+          font-size: 11px; color: var(--secondary-text-color); margin-top: 2px;
+          overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
         #schedule-skip-btn {
           display: block; margin: 10px auto 0; width: 100%; max-width: 340px;
           padding: 11px 16px; font: inherit; font-size: 13px; font-weight: 700;
@@ -810,7 +888,7 @@
             <ha-icon icon="mdi:water-alert"></ha-icon><span id="flood-banner-text"></span>
           </div>
           <section class="card hero st-disarmed" id="hero">
-            <ha-icon id="hero-icon" icon="mdi:shield-off-outline"></ha-icon>
+            <div class="hero-badge"><ha-icon id="hero-icon" icon="mdi:shield-off-outline"></ha-icon></div>
             <div id="hero-state">&nbsp;</div>
             <div id="hero-sub"></div>
             <div id="ready-box" hidden></div>
@@ -822,6 +900,7 @@
             <button id="schedule-skip-btn" hidden>TURN OFF ALERTS FOR TODAY</button>
             <div id="skip-chips" hidden></div>
           </section>
+          <div id="quick-stats" class="stats-bar" hidden></div>
           <section class="card">
             <h2><ha-icon icon="mdi:motion-sensor"></ha-icon> Security sensors</h2>
             <div id="sensor-grid"></div>
@@ -1699,6 +1778,7 @@
       this._renderSig = renderSig;
 
       this._renderHero(alarm);
+      this._renderQuickStats();
       this._renderFloodBanner();
       this._renderSensorGrid();
       this._renderDeviceStrip();
@@ -1837,9 +1917,75 @@
         </div>`;
     }
 
+    _renderQuickStats() {
+      const bar = this.$("#quick-stats");
+      if (!bar) return;
+      const stats = [];
+      const doors = this._configured("doors");
+      if (doors.length) {
+        const open = doors.filter((e) => (this._hass.states[e] || {}).state === "on").length;
+        const off = doors.filter((e) => { const s = this._hass.states[e]; return !s || s.state === "unavailable"; }).length;
+        const cls = open || off ? "alert" : "ok";
+        const val = open ? `${open} open` : (off ? `${off} offline` : `${doors.length}/${doors.length} closed`);
+        stats.push({ icon: open ? "mdi:door-open" : "mdi:door-closed-lock", label: "Doors", val, cls });
+      }
+      const vib = this._configured("vibration");
+      if (vib.length) {
+        const active = vib.filter((e) => (this._hass.states[e] || {}).state === "on").length;
+        const off = vib.filter((e) => { const s = this._hass.states[e]; return !s || s.state === "unavailable"; }).length;
+        const cls = active || off ? "alert" : "ok";
+        const val = active ? `${active} active` : (off ? `${off} offline` : `${vib.length}/${vib.length} clear`);
+        stats.push({ icon: "mdi:vibrate", label: "Vibration", val, cls });
+      }
+      const flood = this._configured("flood");
+      if (flood.length) {
+        const wet = flood.filter((e) => (this._hass.states[e] || {}).state === "on").length;
+        const off = flood.filter((e) => { const s = this._hass.states[e]; return !s || s.state === "unavailable"; }).length;
+        const cls = wet || off ? "alert" : "ok";
+        const val = wet ? `${wet} WET` : (off ? `${off} offline` : `${flood.length}/${flood.length} dry`);
+        stats.push({ icon: wet ? "mdi:water-alert" : "mdi:water-check", label: "Flood", val, cls });
+      }
+      const sirens = this._configured("sirens");
+      if (sirens.length) {
+        const sounding = sirens.filter((e) => (this._hass.states[e] || {}).state === "on").length;
+        const off = sirens.filter((e) => { const s = this._hass.states[e]; return !s || s.state === "unavailable"; }).length;
+        const cls = sounding ? "alert" : (off ? "warn" : "ok");
+        const val = sounding ? "Sounding" : (off ? `${off} offline` : `${sirens.length} ready`);
+        stats.push({ icon: "mdi:bullhorn", label: "Sirens", val, cls });
+      }
+      bar.hidden = stats.length === 0;
+      bar.innerHTML = stats.map((st) => `
+        <div class="stat-pill ${st.cls}">
+          <ha-icon icon="${st.icon}"></ha-icon>
+          <div>
+            <div class="st-lbl">${st.label}</div>
+            <div class="st-val">${st.val}</div>
+          </div>
+        </div>`).join("");
+    }
+
+    _tileHtml(listKey, entityId) {
+      const st = this._deviceState(listKey, entityId);
+      const zone = this._zoneFor(entityId);
+      const kind = listKey === "doors" ? "Door / Window" : (listKey === "vibration" ? "Vibration" : "Water Leak");
+      const sub = zone !== "Unassigned" ? `${zone} · ${kind}` : kind;
+      const tone = st.cls.includes("alert") ? "is-alert" : (st.cls.includes("water") ? "is-water" : (st.cls.includes("warn") ? "is-warn" : (st.cls.includes("safe") ? "is-safe" : "")));
+      const icon = listKey === "doors"
+        ? (st.text === "OPEN" ? "mdi:door-open" : "mdi:door-closed")
+        : LISTS[listKey].icon;
+      return `
+        <div class="sensor-tile ${tone}" data-more-info="${escapeHtml(entityId)}">
+          <div class="tile-ico"><ha-icon icon="${icon}"></ha-icon></div>
+          <div class="tile-info">
+            <div class="tile-name">${escapeHtml(this._name(entityId))}</div>
+            <div class="tile-sub">${escapeHtml(sub)}</div>
+          </div>
+          <span class="pill ${st.cls}">${st.text}</span>
+        </div>`;
+    }
+
     _renderSensorGrid() {
-      // Dashboard shows the sensors that can trigger something; sirens,
-      // lights and buttons live in the compact System devices strip below.
+      // Dashboard shows sensors in a clean 2-column tile grid without raw IEEE ids.
       const grid = this.$("#sensor-grid");
       const zones = new Map();
       for (const key of ["doors", "vibration", "flood"]) {
@@ -1849,18 +1995,21 @@
           zones.get(zone).push({ key, entityId });
         }
       }
+      const zoneNames = [...zones.keys()]
+        .sort((a, b) => (a === "Unassigned") - (b === "Unassigned") || a.localeCompare(b));
+      const hideZoneHeader = zoneNames.length === 1 && zoneNames[0] === "Unassigned";
       let html = "";
-      [...zones.keys()]
-        .sort((a, b) => (a === "Unassigned") - (b === "Unassigned") || a.localeCompare(b))
-        .forEach((zone) => {
+      zoneNames.forEach((zone) => {
+        if (!hideZoneHeader) {
           html += `<div class="group-label">${escapeHtml(zone)}</div>`;
-          for (const key of ["doors", "vibration", "flood"]) {
-            const items = zones.get(zone).filter((item) => item.key === key);
-            if (!items.length) continue;
-            html += `<div class="group-label" style="padding-top:8px; opacity:.75;">${LISTS[key].title}</div>`;
-            html += items.map((item) => this._rowHtml(item.key, item.entityId, false)).join("");
-          }
-        });
+        }
+        for (const key of ["doors", "vibration", "flood"]) {
+          const items = zones.get(zone).filter((item) => item.key === key);
+          if (!items.length) continue;
+          html += `<div class="group-label" style="padding-top:${hideZoneHeader ? "10px" : "8px"}; opacity:.75;">${LISTS[key].title}</div>`;
+          html += `<div class="tile-grid">${items.map((item) => this._tileHtml(item.key, item.entityId)).join("")}</div>`;
+        }
+      });
       grid.innerHTML = html ||
         `<div class="empty">No sensors yet — add door, vibration and flood sensors in the Devices tab.</div>`;
     }
@@ -2545,14 +2694,17 @@
                     <button type="button" data-unskip="${escapeHtml(d)}">Undo</button>
                   </span>`).join("")}
               </div>` : ""}
-            ${showDevices ? (rows.length ? zones.map((zone) => `
-              <div class="zone">${escapeHtml(zone)}</div>
+            ${showDevices ? (rows.length ? zones.map((zone) => {
+              const hideZone = zones.length === 1 && zone === "Unassigned";
+              return `
+              ${hideZone ? "" : `<div class="zone">${escapeHtml(zone)}</div>`}
               ${rows.filter((row) => row.zone === zone).map((r) => `
                 <div class="row${r.isMqtt ? "" : " clickable"}"${r.isMqtt ? "" : ` data-more-info="${escapeHtml(r.entityId)}"`}>
                   <ha-icon icon="${r.meta.icon}"></ha-icon>
-                  <span class="nm">${escapeHtml(r.displayName || this._name(r.entityId, attrs))}<span class="eid">${escapeHtml(r.entityId)}</span></span>
+                  <span class="nm">${escapeHtml(r.displayName || this._name(r.entityId, attrs))}</span>
                   <span class="pill ${r.st.cls}">${r.st.text}</span>
-                </div>`).join("")}`).join("") : `<div class="empty">No devices configured yet. Open Security in the sidebar and add devices.</div>`) : ""}
+                </div>`).join("")}`;
+            }).join("") : `<div class="empty">No devices configured yet. Open Security in the sidebar and add devices.</div>`) : ""}
           </div>
         </ha-card>`;
 
