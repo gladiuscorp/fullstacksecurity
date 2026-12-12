@@ -1,4 +1,4 @@
-/* FullStack Security - sidebar panel/card (v2.19.0) */
+/* FullStack Security - sidebar panel/card (v2.19.1) */
 (() => {
   const LISTS = {
     doors: { title: "Door / Window sensors", icon: "mdi:door" },
@@ -1254,7 +1254,7 @@
               </div>
               <div class="field">
                 <label>Silent sensor warning after (hours, 0 = off)</label>
-                <input type="number" min="0" max="168" id="f-stale_hours" value="36">
+                <input type="number" min="0" max="168" id="f-stale_hours" value="0">
               </div>
             </div>
             <button id="health-test-btn" class="add-btn" style="margin-top:14px;">Send a test health report now</button>
@@ -1753,7 +1753,7 @@
       data.health_battery_threshold = Math.min(100, Math.max(1,
         parseInt(this.$("#f-health_battery_threshold").value, 10) || 20));
       const rawStale = parseInt(this.$("#f-stale_hours").value, 10);
-      data.stale_hours = isNaN(rawStale) ? 36 : Math.min(168, Math.max(0, rawStale));
+      data.stale_hours = isNaN(rawStale) ? 0 : Math.min(168, Math.max(0, rawStale));
       data.prearm_check_enabled = this.$("#f-prearm_check_enabled").checked;
       data.prearm_check_hours = Math.min(12, Math.max(1,
         parseInt(this.$("#f-prearm_check_hours").value, 10) || 2));
@@ -2195,7 +2195,7 @@
     _renderHealth() {
       const rawThresh = this._attrs().health_battery_threshold;
       const threshold = typeof rawThresh === "number" && rawThresh > 0 ? rawThresh : 20;
-      const staleHours = this._attrs().stale_hours !== undefined ? this._attrs().stale_hours : 36;
+      const staleHours = this._attrs().stale_hours !== undefined ? this._attrs().stale_hours : 0;
       const staleSet = new Set(this._attrs().stale_sensors || []);
       const hintEl = this.$("#health-hint");
       if (hintEl) {
@@ -2427,7 +2427,7 @@
       set("#f-health_time1", times[0] || "09:00");
       set("#f-health_time2", times[1] || "");
       set("#f-health_battery_threshold", a.health_battery_threshold !== undefined ? a.health_battery_threshold : 20);
-      set("#f-stale_hours", a.stale_hours !== undefined ? a.stale_hours : 36);
+      set("#f-stale_hours", a.stale_hours !== undefined ? a.stale_hours : 0);
       const days = Array.isArray(a.health_check_days) ? a.health_check_days : ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
       this.$$("#f-health_days input[type=checkbox]").forEach(cb => {
           cb.checked = days.includes(cb.value);

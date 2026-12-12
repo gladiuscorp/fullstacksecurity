@@ -78,6 +78,7 @@ from .const import (
     NOTIFY_ACTION_DISARM,
     NOTIFY_ACTION_SILENCE,
     NOTIFY_TAG_ALARM,
+    NOTIFY_TAG_HEALTH,
     NOTIFY_TAG_PREARM,
     PREARM_HOURS_MAX,
     PREARM_HOURS_MIN,
@@ -1193,16 +1194,20 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         return False
 
     def _last_seen_for(self, entity_id: str) -> datetime | None:
-        """Most recent check-in timestamp for a sensor (Z2M last_seen or HA state)."""
+        """Most recent check-in timestamp across the entity and its Z2M siblings.
+
+        Dry flood sensors and idle contacts rarely change state, so also check
+        sibling last_seen, linkquality, battery, and voltage entities that
+        update on periodic Zigbee heartbeats.
+        """
         candidates: list[datetime] = []
         state = self.hass.states.get(entity_id)
         if state:
-            for attr_key in ("last_seen",):
-                raw = state.attributes.get(attr_key)
-                if isinstance(raw, str):
-                    parsed = dt_util.parse_datetime(raw)
-                    if parsed:
-                        candidates.append(dt_util.as_utc(parsed))
+            raw = state.attributes.get("last_seen")
+            if isinstance(raw, str):
+                parsed = dt_util.parse_datetime(raw)
+                if parsed:
+                    candidates.append(dt_util.as_utc(parsed))
             ts = getattr(state, "last_reported", None) or state.last_updated
             if ts:
                 candidates.append(dt_util.as_utc(ts))
@@ -1212,6 +1217,12 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
                 parsed = dt_util.parse_datetime(ls.state)
                 if parsed:
                     candidates.append(dt_util.as_utc(parsed))
+            for sib_suffix in ("_battery", "_linkquality", "_voltage"):
+                sib = self.hass.states.get(f"sensor.{base}{sib_suffix}")
+                if sib and sib.state not in ("unknown", "unavailable", ""):
+                    ts = getattr(sib, "last_reported", None) or sib.last_updated
+                    if ts:
+                        candidates.append(dt_util.as_utc(ts))
         return max(candidates) if candidates else None
 
     def _stale_sensors(self) -> list[str]:
@@ -1265,6 +1276,7 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
                     self._notify_services,
                     "✅ Security device health",
                     f"All {count} device{'s' if count != 1 else ''} healthy.",
+                    tag=NOTIFY_TAG_HEALTH,
                 )
             return
 
@@ -1296,6 +1308,7 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             self._notify_services,
             "⚠️ Security device health",
             message,
+            tag=NOTIFY_TAG_HEALTH,
         )
 
     # ------------------------------------------------------------ arm/disarm

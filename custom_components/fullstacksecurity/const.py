@@ -1,7 +1,7 @@
 """Constants for the FullStack Security integration."""
 
 DOMAIN = "fullstacksecurity"
-VERSION = "2.19.0"
+VERSION = "2.19.1"
 
 PANEL_URL_PATH = "fullstacksecurity"
 PANEL_NAME = "fullstacksecurity-panel"
@@ -147,7 +147,7 @@ DEFAULTS = {
     CONF_HEALTH_CHECK_DAYS: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
     CONF_HEALTH_CHECK_TIMES: ["09:00", "21:00"],
     CONF_HEALTH_BATTERY_THRESHOLD: 20,
-    CONF_STALE_HOURS: 36,
+    CONF_STALE_HOURS: 0,
     CONF_INSTANT_SENSORS: [],
     CONF_PREARM_CHECK_ENABLED: True,
     CONF_PREARM_CHECK_HOURS: 2,
@@ -177,6 +177,7 @@ NOTIFY_ACTION_SILENCE = "FULLSTACKSECURITY_SILENCE"
 NOTIFY_TAG_ALARM = "fullstacksecurity_alarm"
 NOTIFY_TAG_FLOOD = "fullstacksecurity_flood"
 NOTIFY_TAG_PREARM = "fullstacksecurity_prearm"
+NOTIFY_TAG_HEALTH = "fullstacksecurity_health"
 
 
 def opt(options: dict, key: str):
