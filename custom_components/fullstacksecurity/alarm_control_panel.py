@@ -58,6 +58,7 @@ from .const import (
     CONF_PREARM_NOTIFY_SERVICES,
     CONF_SCHEDULES,
     CONF_SCHEDULES_ENABLED,
+    CONF_SENSOR_DEBOUNCE,
     CONF_SIREN_DURATION,
     CONF_SIREN_TONE,
     CONF_SIREN_TONES,
@@ -68,6 +69,7 @@ from .const import (
     DEFAULTS,
     DOMAIN,
     EVENT_FLOOD,
+    EVENT_FORCE_ARM,
     EVENT_RUN_HEALTH_CHECK,
     EVENT_RUN_PREARM_CHECK,
     EVENT_SKIP_SCHEDULED_ARM,
@@ -200,6 +202,7 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
 
         self._arming_delay = int(opt(options, CONF_ARMING_DELAY))
         self._entry_delay = int(opt(options, CONF_ENTRY_DELAY))
+        self._sensor_debounce = max(0, min(10, int(opt(options, CONF_SENSOR_DEBOUNCE))))
         self._siren_duration = int(opt(options, CONF_SIREN_DURATION))
         self._siren_tone = str(opt(options, CONF_SIREN_TONE))
         saved_siren_tones = opt(options, CONF_SIREN_TONES)
@@ -273,6 +276,9 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         self._siren_loop_cancel = None
         self._flash_loop_cancel = None
         self._light_timeout_cancel = None
+        self._schedule_retry_cancel = None
+        self._debounce_cancels: dict[str, object] = {}
+        self._bypassed_sensors: set[str] = set()
         self._flash_on = False
         self._history: list[dict] = []
         # Sensors already reported offline this armed session (avoid spam).
@@ -364,6 +370,10 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             self.hass.bus.async_listen(EVENT_TEST_LIGHTS, self._test_lights_event)
         )
 
+        self.async_on_remove(
+            self.hass.bus.async_listen(EVENT_FORCE_ARM, self._force_arm_event)
+        )
+
         # Buttons tapped on companion-app notifications (Disarm / Silence).
         self.async_on_remove(
             self.hass.bus.async_listen(
@@ -439,6 +449,24 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         self._stop_siren_loop()
         self._stop_arming_flash()
         self._cancel_light_timeout()
+        self._cancel_all_debounces()
+        self._cancel_schedule_retry()
+
+    def _cancel_all_debounces(self) -> None:
+        for cancel in self._debounce_cancels.values():
+            if callable(cancel):
+                cancel()
+        self._debounce_cancels.clear()
+
+    def _cancel_debounce(self, entity_id: str) -> None:
+        cancel = self._debounce_cancels.pop(entity_id, None)
+        if callable(cancel):
+            cancel()
+
+    def _cancel_schedule_retry(self) -> None:
+        if self._schedule_retry_cancel:
+            self._schedule_retry_cancel()
+            self._schedule_retry_cancel = None
 
     def _cancel_light_timeout(self) -> None:
         if self._light_timeout_cancel:
@@ -599,6 +627,8 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             "device_zones": self._device_zones,
             "arming_delay": self._arming_delay,
             "entry_delay": self._entry_delay,
+            "sensor_debounce": self._sensor_debounce,
+            "bypassed_sensors": sorted(self._bypassed_sensors),
             "siren_duration": self._siren_duration,
             "siren_tone": self._siren_tone,
             "siren_tones": self._siren_tones,
@@ -735,14 +765,57 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             # normal handling below must still start the entry delay.
 
         if new_state.state != STATE_ON:
-            # A sensor closing never changes the alarm, but the open_sensors
-            # attribute should refresh for the UI.
+            # Cancel any pending trigger debounce if the sensor closed in time.
+            self._cancel_debounce(entity_id)
+            # If this sensor was bypassed while open and is now closed, re-arm it!
+            if (
+                new_state.state == "off"
+                and entity_id in self._bypassed_sensors
+            ):
+                self._bypassed_sensors.discard(entity_id)
+                name = self._display_name(entity_id)
+                _LOGGER.info("Bypassed sensor %s closed - re-armed", name)
+                self._log("shield", f"{name} closed — now monitored")
+            # A sensor closing never changes the alarm, but attributes should refresh.
             self.async_write_ha_state()
+            return
+
+        if entity_id in self._bypassed_sensors:
+            # Still bypassed until it closes first.
             return
 
         state = self._attr_alarm_state
         if state == AlarmControlPanelState.ARMED_AWAY:
-            if self._entry_delay > 0 and entity_id not in self._instant_sensors:
+            if self._sensor_debounce > 0:
+                if entity_id in self._debounce_cancels:
+                    return
+                _LOGGER.debug(
+                    "Debouncing %s for %ss before triggering",
+                    entity_id,
+                    self._sensor_debounce,
+                )
+
+                @callback
+                def _after_debounce(_now, eid=entity_id) -> None:
+                    self._debounce_cancels.pop(eid, None)
+                    if (
+                        self._attr_alarm_state != AlarmControlPanelState.ARMED_AWAY
+                        or eid in self._bypassed_sensors
+                    ):
+                        return
+                    cur = self.hass.states.get(eid)
+                    if not cur or cur.state != STATE_ON:
+                        _LOGGER.debug("Debounce ignored brief blip on %s", eid)
+                        return
+                    if self._entry_delay > 0 and eid not in self._instant_sensors:
+                        self._start_entry_delay(eid)
+                    else:
+                        self.hass.async_create_task(self._async_trigger(eid))
+
+                self._debounce_cancels[entity_id] = async_call_later(
+                    self.hass, self._sensor_debounce, _after_debounce
+                )
+            elif self._entry_delay > 0 and entity_id not in self._instant_sensors:
                 self._start_entry_delay(entity_id)
             else:
                 self.hass.async_create_task(self._async_trigger(entity_id))
@@ -1313,15 +1386,29 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
 
     # ------------------------------------------------------------ arm/disarm
 
-    async def async_alarm_arm_away(self, code=None, auto: bool = False) -> None:
+    @callback
+    def _force_arm_event(self, _event) -> None:
+        """Bypass any currently open/offline sensors and arm anyway."""
+        self.hass.async_create_task(self.async_alarm_arm_away(force=True))
+
+    async def async_alarm_arm_away(
+        self,
+        code=None,
+        auto: bool = False,
+        force: bool = False,
+        is_retry: bool = False,
+    ) -> None:
         if self._attr_alarm_state not in (
             AlarmControlPanelState.DISARMED,
             AlarmControlPanelState.ARMING,
         ):
             return
 
+        if not auto:
+            self._cancel_schedule_retry()
+
         open_sensors, dead_sensors, _nodata = self._blocking_sensors()
-        if open_sensors or dead_sensors:
+        if (open_sensors or dead_sensors) and not force:
             parts = []
             if open_sensors:
                 parts.append(
@@ -1334,6 +1421,29 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
                     + ", ".join(self._display_name(e) for e in dead_sensors)
                 )
             reason = " / ".join(parts)
+            # For scheduled auto-arm, retry once 60s later in case of a brief
+            # door blip or dropped Zigbee packet before giving up.
+            if auto and not is_retry:
+                _LOGGER.warning(
+                    "Scheduled arm delayed 60s (%s) - will retry once", reason
+                )
+                self._log("clock", f"Scheduled arm retrying in 60s ({reason})")
+                self.async_write_ha_state()
+                self._cancel_schedule_retry()
+
+                @callback
+                def _retry_auto_arm(_now) -> None:
+                    self._schedule_retry_cancel = None
+                    if self._attr_alarm_state == AlarmControlPanelState.DISARMED:
+                        self.hass.async_create_task(
+                            self.async_alarm_arm_away(auto=True, is_retry=True)
+                        )
+
+                self._schedule_retry_cancel = async_call_later(
+                    self.hass, 60, _retry_auto_arm
+                )
+                return
+
             _LOGGER.warning("Cannot arm - %s", reason)
             self._log("alert", f"Arming refused - {reason}")
             await async_notify_all(
@@ -1345,8 +1455,17 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
             self.async_write_ha_state()
             return
 
+        if force and (open_sensors or dead_sensors):
+            bypass = set(open_sensors + dead_sensors)
+            self._bypassed_sensors = bypass
+            bnames = ", ".join(self._display_name(e) for e in sorted(bypass))
+            _LOGGER.warning("Force-arming with bypassed sensors: %s", bnames)
+            self._log("alert", f"Bypassed while arming: {bnames}")
+        else:
+            self._bypassed_sensors.clear()
+
         if self._arming_delay <= 0 or auto:
-            await self._async_set_armed(auto=auto)
+            await self._async_set_armed(auto=auto, force=force)
             return
 
         self._cancel_timer()
@@ -1364,29 +1483,34 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         @callback
         def _finish_arming(_now) -> None:
             self._timer_cancel = None
-            self.hass.async_create_task(self._async_set_armed())
+            self.hass.async_create_task(self._async_set_armed(force=force))
 
         self._timer_cancel = async_call_later(self.hass, self._arming_delay, _finish_arming)
 
-    async def _async_set_armed(self, auto: bool = False) -> None:
+    async def _async_set_armed(self, auto: bool = False, force: bool = False) -> None:
         self._cancel_timer()
         self._stop_arming_flash()
 
         # Re-verify sensors after the exit delay so a door left open while
-        # exiting cannot silently arm in an open state.
+        # exiting cannot silently arm in an open state (unless force-armed).
         open_sensors, dead_sensors, _nodata = self._blocking_sensors()
-        if open_sensors or dead_sensors:
+        unbypassed_open = [e for e in open_sensors if e not in self._bypassed_sensors]
+        unbypassed_dead = [e for e in dead_sensors if e not in self._bypassed_sensors]
+        if (unbypassed_open or unbypassed_dead) and force:
+            self._bypassed_sensors.update(unbypassed_open + unbypassed_dead)
+        elif unbypassed_open or unbypassed_dead:
             parts = []
-            if open_sensors:
+            if unbypassed_open:
                 parts.append(
-                    "open: " + ", ".join(self._display_name(e) for e in open_sensors)
+                    "open: " + ", ".join(self._display_name(e) for e in unbypassed_open)
                 )
-            if dead_sensors:
+            if unbypassed_dead:
                 parts.append(
-                    "offline: " + ", ".join(self._display_name(e) for e in dead_sensors)
+                    "offline: " + ", ".join(self._display_name(e) for e in unbypassed_dead)
                 )
             reason = " / ".join(parts)
             self._attr_alarm_state = AlarmControlPanelState.DISARMED
+            self._bypassed_sensors.clear()
             _LOGGER.warning("Arming aborted after exit delay - %s", reason)
             self._log("alert", f"Arming aborted - {reason}")
             self.async_write_ha_state()
@@ -1403,7 +1527,11 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         self._offline_notified.clear()
         self._triggered_sensors.clear()
         self._attr_alarm_state = AlarmControlPanelState.ARMED_AWAY
-        self._log("shield", "Armed by schedule" if auto else "System armed")
+        if self._bypassed_sensors:
+            bnames = ", ".join(self._display_name(e) for e in sorted(self._bypassed_sensors))
+            self._log("shield", f"System armed (bypassed: {bnames})")
+        else:
+            self._log("shield", "Armed by schedule" if auto else "System armed")
         self.async_write_ha_state()
         _LOGGER.info("FullStack Security armed (away)")
 
@@ -1454,8 +1582,11 @@ class FullStackSecurityAlarm(AlarmControlPanelEntity, RestoreEntity):
         self._stop_siren_loop()
         self._stop_arming_flash()
         self._cancel_light_timeout()
+        self._cancel_all_debounces()
+        self._cancel_schedule_retry()
         self._offline_notified.clear()
         self._triggered_sensors.clear()
+        self._bypassed_sensors.clear()
         self._attr_alarm_state = AlarmControlPanelState.DISARMED
         self._last_triggered_by = None
         if was != AlarmControlPanelState.DISARMED:

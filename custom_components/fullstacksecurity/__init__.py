@@ -26,6 +26,7 @@ from .const import (
     CONF_INSTANT_SENSORS,
     CONF_SIREN_TONES,
     ENTITY_LIST_KEYS,
+    EVENT_FORCE_ARM,
     EVENT_RUN_HEALTH_CHECK,
     EVENT_RUN_PREARM_CHECK,
     EVENT_SKIP_SCHEDULED_ARM,
@@ -157,6 +158,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "skip_next_arm",
                 "skip_schedule_today",
                 "unskip_scheduled_arm",
+                "force_arm",
             }
             if call.context.user_id and action not in non_admin_actions:
                 user = await hass.auth.async_get_user(call.context.user_id)
@@ -294,6 +296,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 return
             elif action == "test_lights":
                 hass.bus.async_fire(EVENT_TEST_LIGHTS)
+                return
+            elif action == "force_arm":
+                hass.bus.async_fire(EVENT_FORCE_ARM)
                 return
             else:
                 _LOGGER.warning("update_config ignored: unknown action %s", action)

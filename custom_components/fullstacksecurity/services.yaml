@@ -26,6 +26,7 @@ update_config:
             - health_check
             - test_siren
             - test_lights
+            - force_arm
     type:
       name: List
       description: Which entity list to modify (for add/remove).

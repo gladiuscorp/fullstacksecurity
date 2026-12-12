@@ -1,4 +1,4 @@
-/* FullStack Security - sidebar panel/card (v2.19.1) */
+/* FullStack Security - sidebar panel/card (v2.20.0) */
 (() => {
   const LISTS = {
     doors: { title: "Door / Window sensors", icon: "mdi:door" },
@@ -29,7 +29,7 @@
   ];
 
   const SETTINGS_FIELDS = [
-    "arming_delay", "entry_delay", "siren_duration",
+    "arming_delay", "entry_delay", "sensor_debounce", "siren_duration",
     "light_mode", "light_duration", "button_single", "button_double",
     "button_triple", "button_hold",
   ];
@@ -629,6 +629,19 @@
           font-size: 11px; color: var(--secondary-text-color); margin-top: 2px;
           overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         }
+        #force-arm-btn {
+          display: block; margin: 10px auto 0; width: 100%; max-width: 320px;
+          padding: 11px 16px; font: inherit; font-size: 13px; font-weight: 700;
+          letter-spacing: .7px; border: 1px solid color-mix(in srgb, var(--fss-amber) 55%, var(--fss-border));
+          border-radius: 10px; cursor: pointer; color: var(--fss-amber);
+          background: color-mix(in srgb, var(--fss-amber) 10%, transparent);
+        }
+        #force-arm-btn:hover { background: color-mix(in srgb, var(--fss-amber) 18%, transparent); }
+        #force-arm-btn[hidden] { display: none; }
+        #force-arm-btn .sub {
+          display: block; margin-top: 2px; font-size: 11px; font-weight: 500;
+          letter-spacing: .2px; color: var(--secondary-text-color);
+        }
         #schedule-skip-btn {
           display: block; margin: 10px auto 0; width: 100%; max-width: 340px;
           padding: 11px 16px; font: inherit; font-size: 13px; font-weight: 700;
@@ -925,6 +938,7 @@
               <div class="bar"><div id="bar-fill"></div></div>
             </div>
             <button id="main-btn">ARM SYSTEM</button>
+            <button id="force-arm-btn" hidden>BYPASS &amp; ARM ANYWAY</button>
             <button id="schedule-skip-btn" hidden>TURN OFF ALERTS FOR TODAY</button>
             <div id="skip-chips" hidden></div>
           </section>
@@ -1050,6 +1064,11 @@
               <div class="grid2">
                 <div class="field"><label>Exit delay (seconds)</label><input type="number" min="0" id="f-arming_delay"></div>
                 <div class="field"><label>Entry delay (seconds)</label><input type="number" min="0" id="f-entry_delay"></div>
+              </div>
+              <div class="field" style="margin-top:14px;">
+                <label>Trigger debounce (seconds, 0 = instant)</label>
+                <input type="number" min="0" max="10" id="f-sensor_debounce" value="1">
+                <p class="hint" style="margin:6px 0 0;">Sensor must stay open this long before triggering — filters out brief wind/rattle flickers.</p>
               </div>
             </div>
           </details>
@@ -1290,6 +1309,14 @@
       );
 
       this.$("#main-btn").addEventListener("click", () => this._mainAction());
+      this.$("#force-arm-btn").addEventListener("click", () => {
+        const btn = this.$("#force-arm-btn");
+        btn.disabled = true;
+        this._hass.callService("fullstacksecurity", "update_config", { action: "force_arm" })
+          .then(() => this._toast("Arming with open/offline sensors bypassed"))
+          .catch((err) => this._toast(`Bypass arm failed: ${err.message || err}`, false))
+          .finally(() => { btn.disabled = false; });
+      });
       this.$("#schedule-skip-btn").addEventListener("click", () => this._skipScheduleToday());
       this.$("#skip-chips").addEventListener("click", (e) => {
         const btn = e.target.closest("[data-unskip]");
@@ -1866,13 +1893,13 @@
       const open = a.open_sensors || [];
       const dead = a.unavailable_sensors || [];
       const nodata = a.nodata_sensors || [];
+      const bypassed = a.bypassed_sensors || [];
       const blocked = open.length > 0 || dead.length > 0;
 
-      // Pre-arm readiness: always visible while disarmed. Open/offline
-      // sensors block arming; no-data sensors are surfaced but don't block.
+      // Pre-arm readiness while disarmed, or bypassed sensor chips while armed.
       const readyBox = this.$("#ready-box");
-      readyBox.hidden = alarm.state !== "disarmed";
-      if (!readyBox.hidden) {
+      if (alarm.state === "disarmed") {
+        readyBox.hidden = false;
         if (!blocked && nodata.length === 0) {
           readyBox.innerHTML = `
             <span class="ready-chip good"><ha-icon icon="mdi:check-circle"></ha-icon>All ${secCount} sensor${secCount === 1 ? "" : "s"} ready</span>`;
@@ -1885,8 +1912,22 @@
             nodata.map((e) => `
               <span class="ready-chip warn"><ha-icon icon="mdi:help-circle-outline"></ha-icon>${escapeHtml(this._name(e))} — NO DATA</span>`).join("");
         }
+      } else if (bypassed.length > 0) {
+        readyBox.hidden = false;
+        readyBox.innerHTML = bypassed.map((e) => `
+          <span class="ready-chip warn"><ha-icon icon="mdi:shield-alert-outline"></ha-icon>${escapeHtml(this._name(e))} — BYPASSED</span>`).join("");
+      } else {
+        readyBox.hidden = true;
       }
       this.$("#main-btn").disabled = alarm.state === "disarmed" && blocked;
+      const forceBtn = this.$("#force-arm-btn");
+      if (forceBtn) {
+        forceBtn.hidden = !(alarm.state === "disarmed" && blocked);
+        if (!forceBtn.hidden) {
+          const count = open.length + dead.length;
+          forceBtn.innerHTML = `BYPASS &amp; ARM ANYWAY<span class="sub">ignores ${count} stuck/open sensor${count === 1 ? "" : "s"} until closed</span>`;
+        }
+      }
       this._renderScheduleSkip(alarm);
 
       let sub = "";
@@ -2404,6 +2445,7 @@
       const set = (id, v) => { const el = this.$(id); if (el) el.value = v; };
       set("#f-arming_delay", a.arming_delay !== undefined ? a.arming_delay : 30);
       set("#f-entry_delay", a.entry_delay !== undefined ? a.entry_delay : 30);
+      set("#f-sensor_debounce", a.sensor_debounce !== undefined ? a.sensor_debounce : 1);
       set("#f-siren_duration", a.siren_duration !== undefined ? a.siren_duration : 0);
       set("#f-siren_volume", a.siren_volume !== undefined ? a.siren_volume : 100);
       this.$("#volume-label").textContent = `${a.siren_volume !== undefined ? a.siren_volume : 100}%`;
@@ -2442,7 +2484,8 @@
       const sum = (id, html) => { const el = this.$(id); if (el) el.innerHTML = html; };
       const exit = a.arming_delay !== undefined ? a.arming_delay : 30;
       const entry = a.entry_delay !== undefined ? a.entry_delay : 30;
-      sum("#sum-timing", `exit ${exit}s · entry ${entry}s`);
+      const deb = a.sensor_debounce !== undefined ? a.sensor_debounce : 1;
+      sum("#sum-timing", `exit ${exit}s · entry ${entry}s${deb ? ` · debounce ${deb}s` : ""}`);
       const vol = a.siren_volume !== undefined ? a.siren_volume : 100;
       const dur = a.siren_duration ? `${a.siren_duration}s` : "until disarmed";
       const tones = Object.keys(a.siren_tones || {}).length;
@@ -2689,6 +2732,14 @@
           .action-btn:hover { filter: brightness(1.08); }
           .action-btn:disabled { opacity: .45; cursor: not-allowed; filter: none; }
           .block-note { font-size: 12px; color: var(--fss-red); margin: -4px 0 10px; font-weight: 600; }
+          .bypass-btn {
+            display: block; width: 100%; margin: 0 0 10px; padding: 9px 14px;
+            font: inherit; font-size: 12px; font-weight: 700; letter-spacing: .6px;
+            color: var(--fss-amber); background: color-mix(in srgb, var(--fss-amber) 12%, transparent);
+            border: 1px solid color-mix(in srgb, var(--fss-amber) 50%, var(--divider-color));
+            border-radius: 10px; cursor: pointer;
+          }
+          .bypass-note { font-size: 12px; color: var(--fss-amber); margin: -4px 0 10px; font-weight: 600; }
           .row { display: flex; align-items: center; gap: 10px; padding: 9px 4px; border-top: 1px solid var(--divider-color); }
           .row.clickable { cursor: pointer; border-radius: 6px; }
           .row.clickable:hover { background: color-mix(in srgb, var(--primary-color) 7%, transparent); }
@@ -2755,7 +2806,10 @@
               <div class="block-note">Cannot arm — ${escapeHtml([
                 open.length ? `open: ${open.map((e) => this._name(e, attrs)).join(", ")}` : "",
                 dead.length ? `offline: ${dead.map((e) => this._name(e, attrs)).join(", ")}` : "",
-              ].filter(Boolean).join(" / "))}</div>` : ""}
+              ].filter(Boolean).join(" / "))}</div>
+              <button class="bypass-btn" id="bypass-btn">BYPASS &amp; ARM ANYWAY</button>` : ""}
+            ${(attrs.bypassed_sensors || []).length && alarm.state !== "disarmed" ? `
+              <div class="bypass-note">Bypassed until closed: ${escapeHtml((attrs.bypassed_sensors || []).map((e) => this._name(e, attrs)).join(", "))}</div>` : ""}
             ${armLabels ? `
               <button class="skip" id="skip-btn">
                 TURN OFF ALERTS FOR ${escapeHtml(armLabels.button)}
@@ -2791,6 +2845,14 @@
           } else {
             this._hass.callService("alarm_control_panel", "alarm_disarm", { entity_id: alarm.entity_id });
           }
+        });
+      }
+      const bypassBtn = this.shadowRoot.getElementById("bypass-btn");
+      if (bypassBtn) {
+        bypassBtn.addEventListener("click", () => {
+          bypassBtn.disabled = true;
+          this._hass.callService("fullstacksecurity", "update_config", { action: "force_arm" })
+            .catch(() => { bypassBtn.disabled = false; });
         });
       }
       const skip = this.shadowRoot.getElementById("skip-btn");

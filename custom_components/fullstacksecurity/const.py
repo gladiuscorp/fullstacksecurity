@@ -1,7 +1,7 @@
 """Constants for the FullStack Security integration."""
 
 DOMAIN = "fullstacksecurity"
-VERSION = "2.19.1"
+VERSION = "2.20.0"
 
 PANEL_URL_PATH = "fullstacksecurity"
 PANEL_NAME = "fullstacksecurity-panel"
@@ -41,6 +41,7 @@ ENTITY_LIST_KEYS = (
 # Settings option keys
 CONF_ARMING_DELAY = "arming_delay"
 CONF_ENTRY_DELAY = "entry_delay"
+CONF_SENSOR_DEBOUNCE = "sensor_debounce"
 CONF_SIREN_DURATION = "siren_duration"
 CONF_SIREN_TONE = "siren_tone"
 CONF_SIREN_TONES = "siren_tones"
@@ -77,6 +78,7 @@ CONF_PREARM_NOTIFY_ALL_CLEAR = "prearm_notify_all_clear"
 SETTINGS_KEYS = (
     CONF_ARMING_DELAY,
     CONF_ENTRY_DELAY,
+    CONF_SENSOR_DEBOUNCE,
     CONF_SIREN_DURATION,
     CONF_SIREN_TONE,
     CONF_SIREN_TONES,
@@ -123,6 +125,7 @@ DEFAULTS = {
     CONF_DEVICE_ZONES: {},
     CONF_ARMING_DELAY: 30,
     CONF_ENTRY_DELAY: 30,
+    CONF_SENSOR_DEBOUNCE: 1,
     CONF_SIREN_DURATION: 0,
     CONF_SIREN_TONE: "",
     CONF_SIREN_TONES: {},
@@ -170,6 +173,7 @@ EVENT_SKIP_SCHEDULED_ARM = f"{DOMAIN}_skip_scheduled_arm"
 EVENT_UNSKIP_SCHEDULED_ARM = f"{DOMAIN}_unskip_scheduled_arm"
 EVENT_TEST_SIREN = f"{DOMAIN}_test_siren"
 EVENT_TEST_LIGHTS = f"{DOMAIN}_test_lights"
+EVENT_FORCE_ARM = f"{DOMAIN}_force_arm"
 
 # Companion-app notification action ids and tags
 NOTIFY_ACTION_DISARM = "FULLSTACKSECURITY_DISARM"
